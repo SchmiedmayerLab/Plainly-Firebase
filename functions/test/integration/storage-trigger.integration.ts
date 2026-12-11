@@ -75,15 +75,27 @@ describe("document deletion trigger", () => {
       await nested.putString("ignored", "raw", metadata);
       await real.putString("ignored", "raw", metadata);
 
-      // The real document is deleted second, so once its chunks are gone the nested one's event has been handled.
       await nested.delete();
       await real.delete();
 
+      // The emulator handles deletions concurrently, so the nested object's event may still be running once
+      // the real document's chunks are gone: keep checking for a while before trusting that it was ignored.
       await waitFor(async () => !(await embeddings.doc("real").get()).exists);
-      assert.equal((await embeddings.doc("nested").get()).exists, true);
+      await holdsFor(async () => (await embeddings.doc("nested").get()).exists);
     });
   });
 });
+
+async function holdsFor(
+  condition: () => Promise<boolean>,
+  durationMilliseconds = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + durationMilliseconds;
+  while (Date.now() < deadline) {
+    assert.ok(await condition(), "The condition stopped holding");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
 
 async function waitFor(
   condition: () => Promise<boolean>,
