@@ -23,6 +23,7 @@ const ALREADY_EXISTS = 6;
 
 const USAGE = `Usage: npx tsx scripts/create-enrollment-codes.ts --project <id> --study <id> --count <n>
          [--participant-prefix <prefix>] [--start-index <n>] [--max-uses <n>] [--expires <ISO date>] [--length <n>]
+         [--consent-outside-app]
 
 Creates <count> enrollment codes for the study and prints them as CSV (code,participantId) to stdout.
 
@@ -33,7 +34,9 @@ Creates <count> enrollment codes for the study and prints them as CSV (code,part
   --start-index         First index of those labels, to continue an earlier batch (default 1).
   --max-uses            How many participants may enroll with each code (default 1).
   --expires             When the codes stop working, e.g. 2027-06-30 or 2027-06-30T23:59:59-07:00.
-  --length              Characters per code, 4 to 32 (default 8).`;
+  --length              Characters per code, 4 to 32 (default 8).
+  --consent-outside-app For a study that collects consent outside the app: lets participants enroll without
+                        uploading a signed consent form.`;
 
 interface Options {
   project: string;
@@ -44,6 +47,7 @@ interface Options {
   maxUses: number;
   expiresAt?: Timestamp;
   length: number;
+  consentOutsideApp: boolean;
 }
 
 interface EnrollmentCodeDocument {
@@ -52,6 +56,7 @@ interface EnrollmentCodeDocument {
   maxUses: number;
   useCount: number;
   expiresAt?: Timestamp;
+  consentOutsideApp?: true;
   createdAt: FieldValue;
 }
 
@@ -81,6 +86,7 @@ function parseOptions(): Options {
         "start-index": {type: "string"},
         "max-uses": {type: "string"},
         "expires": {type: "string"},
+        "consent-outside-app": {type: "boolean"},
         "length": {type: "string"},
         "help": {type: "boolean", short: "h"},
       },
@@ -123,6 +129,7 @@ function parseOptions(): Options {
     maxUses: integer("max-uses", values["max-uses"], 1, 1, Number.MAX_SAFE_INTEGER),
     expiresAt,
     length,
+    consentOutsideApp: values["consent-outside-app"] === true,
   };
 }
 
@@ -172,6 +179,7 @@ async function main() {
       maxUses: options.maxUses,
       useCount: 0,
       ...(options.expiresAt && {expiresAt: options.expiresAt}),
+      ...(options.consentOutsideApp && {consentOutsideApp: true}),
       createdAt: FieldValue.serverTimestamp(),
     });
     // Printed as each code is stored, so the codes of a batch that fails partway are not lost.

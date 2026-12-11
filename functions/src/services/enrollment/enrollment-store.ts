@@ -89,7 +89,8 @@ export class EnrollmentStore {
    * participant already has in that study unchanged.
    *
    * A consent form is checked before anything is written: it has to be a PDF in the participant's own consent folder
-   * of the study, and it has to have been uploaded.
+   * of the study, and it has to have been uploaded. A first enrollment needs one, unless the code was issued for a
+   * study that collects consent outside the app.
    */
   async enroll(uid: string, code: string, consentFile: string | null): Promise<StudyEnrollment> {
     const codeReference = this.code(code);
@@ -112,6 +113,9 @@ export class EnrollmentStore {
         const resolution = this.resolve(code, codeSnapshot.data(), userSnapshot.data(), enrolledAt);
         if (resolution.kind === "enrolled") {
           return resolution.enrollment;
+        }
+        if (consentFile === null && resolution.code.consentOutsideApp !== true) {
+          throw new EnrollmentRejectedError("missingConsentFile");
         }
         if (consentFile !== null) {
           // The code could have moved to another study since the form was checked against it.

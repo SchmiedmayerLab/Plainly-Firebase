@@ -49,6 +49,8 @@ export interface IssuedEnrollmentCode {
   useCount: number;
   expiresAt?: Timestamp;
   disabled: boolean;
+  /** Set for a study that collects consent outside the app, whose participants enroll without a consent form. */
+  consentOutsideApp?: boolean;
 }
 
 /**
@@ -74,7 +76,7 @@ export function normalizeEnrollmentCode(code: unknown): string {
  */
 export function issuedEnrollmentCode(data: unknown): IssuedEnrollmentCode | undefined {
   if (!isRecord(data)) return undefined;
-  const {studyId, participantId, maxUses, useCount, expiresAt, disabled} = data;
+  const {studyId, participantId, maxUses, useCount, expiresAt, disabled, consentOutsideApp} = data;
   if (typeof studyId !== "string" || studyId.length === 0) return undefined;
   const code: IssuedEnrollmentCode = {studyId, participantId: null, useCount: 0, disabled: false};
   if (participantId != null) {
@@ -96,6 +98,10 @@ export function issuedEnrollmentCode(data: unknown): IssuedEnrollmentCode | unde
   if (disabled != null) {
     if (typeof disabled !== "boolean") return undefined;
     code.disabled = disabled;
+  }
+  if (consentOutsideApp != null) {
+    if (typeof consentOutsideApp !== "boolean") return undefined;
+    code.consentOutsideApp = consentOutsideApp;
   }
   return code;
 }

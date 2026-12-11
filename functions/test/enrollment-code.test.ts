@@ -75,9 +75,18 @@ describe("issuedEnrollmentCode", () => {
         useCount: 1,
         expiresAt,
         disabled: true,
+        consentOutsideApp: true,
         createdAt: Timestamp.fromMillis(1_000),
       }),
-      {studyId: "study-1", participantId: "P001", maxUses: 3, useCount: 1, expiresAt, disabled: true},
+      {
+        studyId: "study-1",
+        participantId: "P001",
+        maxUses: 3,
+        useCount: 1,
+        expiresAt,
+        disabled: true,
+        consentOutsideApp: true,
+      },
     );
     assert.deepEqual(
       issuedEnrollmentCode({
@@ -87,6 +96,7 @@ describe("issuedEnrollmentCode", () => {
         useCount: null,
         expiresAt: null,
         disabled: null,
+        consentOutsideApp: null,
       }),
       {studyId: "study-1", participantId: null, useCount: 0, disabled: false},
     );
@@ -108,6 +118,7 @@ describe("issuedEnrollmentCode", () => {
       {studyId: "study-1", expiresAt: "2026-01-01"},
       {studyId: "study-1", expiresAt: 1_000},
       {studyId: "study-1", disabled: "true"},
+      {studyId: "study-1", consentOutsideApp: "true"},
     ]) {
       assert.equal(issuedEnrollmentCode(data), undefined, `Expected ${JSON.stringify(data)} to be refused`);
     }

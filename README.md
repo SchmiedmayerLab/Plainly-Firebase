@@ -87,7 +87,7 @@ A `null` optional field counts as absent. A code with a field of the wrong type 
 Two authenticated callables take the code as the participant typed it:
 
 - `lookupEnrollmentCode` takes `{code}` and returns `{studyId, participantId, alreadyEnrolled}` without using the code up, so the app can show the study's consent first. A participant who already enrolled with this code, for example before reinstalling the app, gets `alreadyEnrolled: true` even once the code has expired or been used up.
-- `enrollInStudy` takes `{code, consentFile}`, where `consentFile` is optional, and returns `{studyId, participantId, enrolledAtMillis}`. In one transaction it uses up one use of the code and records the enrollment in `users/{uid}`. Enrolling again in the same study returns the enrollment unchanged, without using up a code or replacing the consent form. An account enrolled in one study cannot enroll in another. A consent form has to be a PDF under `studies/{studyId}/consents/{uid}/` that the participant has already uploaded to the study bucket (`STORAGE_BUCKET`, by default `<project>.firebasestorage.app`), the one the storage triggers use.
+- `enrollInStudy` takes `{code, consentFile}`, where `consentFile` is optional, and returns `{studyId, participantId, enrolledAtMillis}`. In one transaction it uses up one use of the code and records the enrollment in `users/{uid}`. Enrolling again in the same study returns the enrollment unchanged, without using up a code or replacing the consent form. An account enrolled in one study cannot enroll in another. A first enrollment requires a consent form, unless the code has `consentOutsideApp: true`. A consent form has to be a PDF under `studies/{studyId}/consents/{uid}/` that the participant has already uploaded to the study bucket (`STORAGE_BUCKET`, by default `<project>.firebasestorage.app`), the one the storage triggers use.
 
 | Failure | Error code |
 | --- | --- |
@@ -105,7 +105,7 @@ npx tsx scripts/create-enrollment-codes.ts --project <project-id> --study edu.st
   --count 20 --participant-prefix SPINE- --expires 2027-06-30T23:59:59-07:00 > ~/spine-codes.csv
 ```
 
-`--participant-prefix` labels the participants `SPINE-001`, `SPINE-002`, and so on, and `--start-index` continues the numbering of an earlier batch. Each code admits one participant unless `--max-uses` says otherwise and has 8 characters unless `--length` says otherwise, drawn from letters and digits without the easily confused 0, O, 1, and I. An `--expires` date without a time means midnight UTC. Keep the CSV with the study's participant records, outside this repository.
+`--participant-prefix` labels the participants `SPINE-001`, `SPINE-002`, and so on, and `--start-index` continues the numbering of an earlier batch. Each code admits one participant unless `--max-uses` says otherwise and has 8 characters unless `--length` says otherwise, drawn from letters and digits without the easily confused 0, O, 1, and I. An `--expires` date without a time means midnight UTC. Codes for a study that collects consent outside the app need `--consent-outside-app`, which stores `consentOutsideApp: true` on the code; without it, a participant's first enrollment requires their signed consent form. Keep the CSV with the study's participant records, outside this repository.
 
 ### Participant Data
 

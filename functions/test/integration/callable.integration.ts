@@ -370,6 +370,7 @@ describe("enrollment callables", () => {
       );
 
       const consentFile = `studies/test-study/consents/${participant.uid}/consent.pdf`;
+      await assert.rejects(enroll({code}), hasFunctionsCode("functions/failed-precondition"));
       await assert.rejects(enroll({code, consentFile}), hasFunctionsCode("functions/failed-precondition"));
       const storage = getStorage(participant.app, defaultBucket);
       connectStorageEmulator(storage, "127.0.0.1", 9199);
@@ -440,8 +441,8 @@ describe("enrollment callables", () => {
   });
 
   it("keeps a participant in the study they enrolled in", async () => {
-    const first = await issueCode({studyId: "test-study"});
-    const second = await issueCode({studyId: "other-study"});
+    const first = await issueCode({studyId: "test-study", consentOutsideApp: true});
+    const second = await issueCode({studyId: "other-study", consentOutsideApp: true});
     const participant = await createSignedInClient();
     try {
       const enroll = httpsCallable(participant.functions, "enrollInStudy");

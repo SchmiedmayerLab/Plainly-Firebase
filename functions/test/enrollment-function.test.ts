@@ -186,9 +186,24 @@ describe("enrollInStudy handler", () => {
     });
   });
 
-  it("enrolls without a consent form and without a participant label", async () => {
+  it("requires a consent form to enroll for the first time", async () => {
     for (const data of [{code: "ABCD2345"}, {code: "ABCD2345", consentFile: null}]) {
-      const {services, documents, checked} = setup({"enrollmentCodes/ABCD2345": {studyId: "study-1"}});
+      const {services, documents} = setup({"enrollmentCodes/ABCD2345": {studyId: "study-1", useCount: 0}});
+
+      await assert.rejects(
+        handleEnrollInStudyRequest(request(data), services),
+        httpsError("failed-precondition", "The signed consent form has not been uploaded."),
+      );
+      assert.equal(documents.get("enrollmentCodes/ABCD2345")?.useCount, 0);
+      assert.equal(documents.has("users/user-1"), false);
+    }
+  });
+
+  it("enrolls without a consent form and without a participant label for consent outside the app", async () => {
+    for (const data of [{code: "ABCD2345"}, {code: "ABCD2345", consentFile: null}]) {
+      const {services, documents, checked} = setup({
+        "enrollmentCodes/ABCD2345": {studyId: "study-1", consentOutsideApp: true},
+      });
 
       assert.deepEqual(
         await handleEnrollInStudyRequest(request(data), services),
@@ -209,7 +224,9 @@ describe("enrollInStudy handler", () => {
   });
 
   it("uses up one use per participant until none are left", async () => {
-    const {services, documents} = setup({"enrollmentCodes/ABCD2345": {studyId: "study-1", maxUses: 2, useCount: 0}});
+    const {services, documents} = setup({
+      "enrollmentCodes/ABCD2345": {studyId: "study-1", maxUses: 2, useCount: 0, consentOutsideApp: true},
+    });
 
     await handleEnrollInStudyRequest(request({code: "ABCD2345"}, auth("user-1")), services);
     await handleEnrollInStudyRequest(request({code: "ABCD2345"}, auth("user-2")), services);
