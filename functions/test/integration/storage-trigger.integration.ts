@@ -58,6 +58,31 @@ describe("document deletion trigger", () => {
       assert.equal((await embeddings.doc("other").get()).exists, true);
     });
   });
+
+  it("ignores a context folder nested in a participant's upload folder", async () => {
+    await testEnvironment.withSecurityRulesDisabled(async (context) => {
+      const nestedName = "studies/anything/users/attacker/studies/study/rag_files/nested.txt";
+      const realName = "studies/study/rag_files/real.txt";
+      const embeddings = context.firestore()
+        .collection("studies/study/embeddings");
+      await Promise.all([
+        embeddings.doc("nested").set({file: nestedName, text: "keep"}),
+        embeddings.doc("real").set({file: realName, text: "remove"}),
+      ]);
+      const metadata = {contentType: "application/octet-stream"};
+      const nested = context.storage(bucketUrl).ref(nestedName);
+      const real = context.storage(bucketUrl).ref(realName);
+      await nested.putString("ignored", "raw", metadata);
+      await real.putString("ignored", "raw", metadata);
+
+      // The real document is deleted second, so once its chunks are gone the nested one's event has been handled.
+      await nested.delete();
+      await real.delete();
+
+      await waitFor(async () => !(await embeddings.doc("real").get()).exists);
+      assert.equal((await embeddings.doc("nested").get()).exists, true);
+    });
+  });
 });
 
 async function waitFor(
