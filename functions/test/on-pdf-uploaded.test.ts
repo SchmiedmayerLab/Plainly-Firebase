@@ -92,6 +92,19 @@ describe("PDF upload handler", () => {
     assert.equal(recorder.indexed.length, 0);
   });
 
+  it("ignores a context folder a participant nests in their own upload folder", async () => {
+    const recorder = recordingServices();
+
+    await handlePDFUpload(
+      {...pdf, name: "studies/anything/users/attacker/studies/spineAI/rag_files/injected.pdf"},
+      recorder.services,
+    );
+
+    assert.equal(recorder.downloads.length, 0);
+    assert.equal(recorder.indexed.length, 0);
+    assert.equal(recorder.options.length, 0);
+  });
+
   it("ignores a file type the extractors cannot read", async () => {
     const recorder = recordingServices();
 

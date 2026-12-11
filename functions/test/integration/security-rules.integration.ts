@@ -135,7 +135,8 @@ describe("Firebase Security Rules", () => {
     const owner = testEnvironment.authenticatedContext("owner");
     const otherUser = testEnvironment.authenticatedContext("other-user");
     const anonymous = testEnvironment.unauthenticatedContext();
-    const path = "studies/study/users/owner/records/report.json";
+    // The path app versions before 1.0.2 upload to.
+    const path = "studies/study/users/owner/3F2504E0-4F89-11D3-9A0C-0305E82C3301.json";
 
     await assertSucceeds(
       owner.storage(bucketUrl).ref(path).putString(
@@ -155,6 +156,21 @@ describe("Firebase Security Rules", () => {
         .ref("studies/study/rag_files/injected.txt")
         .putString("denied"),
     );
+  });
+
+  it("limits legacy uploads to JSON files directly in the user's folder", async () => {
+    const owner = testEnvironment.authenticatedContext("owner");
+    for (const path of [
+      "studies/anything/users/owner/studies/study/rag_files/injected.txt",
+      "studies/study/users/owner/records/report.json",
+      "studies/study/users/owner/report.txt",
+    ]) {
+      await assertFails(owner.storage(bucketUrl).ref(path).putString(
+        "denied",
+        "raw",
+        {contentType: "application/octet-stream"},
+      ));
+    }
   });
 
   it("prevents clients from reading, replacing, or deleting legacy files", async () => {

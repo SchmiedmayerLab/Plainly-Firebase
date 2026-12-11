@@ -58,7 +58,44 @@ describe("document deletion trigger", () => {
       assert.equal((await embeddings.doc("other").get()).exists, true);
     });
   });
+
+  it("ignores a context folder nested in a participant's upload folder", async () => {
+    await testEnvironment.withSecurityRulesDisabled(async (context) => {
+      const nestedName = "studies/anything/users/attacker/studies/study/rag_files/nested.txt";
+      const realName = "studies/study/rag_files/real.txt";
+      const embeddings = context.firestore()
+        .collection("studies/study/embeddings");
+      await Promise.all([
+        embeddings.doc("nested").set({file: nestedName, text: "keep"}),
+        embeddings.doc("real").set({file: realName, text: "remove"}),
+      ]);
+      const metadata = {contentType: "application/octet-stream"};
+      const nested = context.storage(bucketUrl).ref(nestedName);
+      const real = context.storage(bucketUrl).ref(realName);
+      await nested.putString("ignored", "raw", metadata);
+      await real.putString("ignored", "raw", metadata);
+
+      await nested.delete();
+      await real.delete();
+
+      // The emulator handles deletions concurrently, so the nested object's event may still be running once
+      // the real document's chunks are gone: keep checking for a while before trusting that it was ignored.
+      await waitFor(async () => !(await embeddings.doc("real").get()).exists);
+      await holdsFor(async () => (await embeddings.doc("nested").get()).exists);
+    });
+  });
 });
+
+async function holdsFor(
+  condition: () => Promise<boolean>,
+  durationMilliseconds = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + durationMilliseconds;
+  while (Date.now() < deadline) {
+    assert.ok(await condition(), "The condition stopped holding");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
 
 async function waitFor(
   condition: () => Promise<boolean>,

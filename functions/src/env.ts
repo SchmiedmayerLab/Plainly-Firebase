@@ -53,8 +53,14 @@ export const STORAGE_BUCKET =
 
 export const STORAGE_REGION = process.env.STORAGE_REGION || "us-central1";
 
+/**
+ * A study's context document, `studies/{studyId}/rag_files/{fileName}`, matched against the whole object name.
+ *
+ * Both ends are anchored because clients can create objects deeper in the bucket, below their own legacy user
+ * folder: unanchored, `studies/x/users/{uid}/studies/{victim}/rag_files/f.txt` would be indexed into `{victim}`.
+ */
 export const STORAGE_FILE_PATH_PATTERN =
-  /studies\/(?<studyId>[^/]+)\/rag_files\/(?<fileName>[^/]+)$/;
+  /^studies\/(?<studyId>[^/]+)\/rag_files\/(?<fileName>[^/]+)$/;
 
 export const VERBOSE_LOGGING = process.env.VERBOSE_LOGGING === "true";
 
