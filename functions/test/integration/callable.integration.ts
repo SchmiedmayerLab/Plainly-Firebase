@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import {createHash, randomUUID} from "node:crypto";
 import {after, before, describe, it} from "node:test";
 import {
+  App as AdminApp,
   deleteApp as deleteAdminApp,
   initializeApp as initializeAdminApp,
 } from "firebase-admin/app";
@@ -22,11 +23,24 @@ import {
   signInAnonymously,
 } from "firebase/auth";
 import {
+  connectFirestoreEmulator,
+  doc,
+  getFirestore as getClientFirestore,
+  serverTimestamp,
+  setDoc,
+} from "firebase/firestore";
+import {
   connectFunctionsEmulator,
   Functions,
   getFunctions,
   httpsCallable,
 } from "firebase/functions";
+import {
+  connectStorageEmulator,
+  getStorage,
+  ref,
+  uploadBytes,
+} from "firebase/storage";
 
 let app: FirebaseApp;
 let auth: Auth;
@@ -299,9 +313,156 @@ describe("realtimeSession callable", () => {
   });
 });
 
+describe("enrollment callables", () => {
+  // The study bucket of the demo project, which the app uploads consent forms to and `enrollInStudy` checks.
+  const defaultBucket = "gs://demo-plainly.firebasestorage.app";
+  let admin: AdminApp;
+
+  before(() => {
+    admin = initializeAdminApp({projectId: "demo-plainly"}, `enrollment-integration-${randomUUID()}`);
+  });
+
+  after(async () => {
+    await deleteAdminApp(admin);
+  });
+
+  async function issueCode(fields: Record<string, unknown>): Promise<string> {
+    const code = randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
+    await getFirestore(admin).collection("enrollmentCodes").doc(code).create({useCount: 0, ...fields});
+    return code;
+  }
+
+  it("rejects unauthenticated requests", async () => {
+    const anonymous = initializeApp({
+      apiKey: "integration-test-key",
+      appId: "integration-test-app",
+      projectId: "demo-plainly",
+    }, `enrollment-anonymous-${randomUUID()}`);
+    const anonymousFunctions = getFunctions(anonymous, "us-central1");
+    connectFunctionsEmulator(anonymousFunctions, "127.0.0.1", 5001);
+    try {
+      for (const name of ["lookupEnrollmentCode", "enrollInStudy"]) {
+        await assert.rejects(
+          httpsCallable(anonymousFunctions, name)({code: "ABCD2345"}),
+          hasFunctionsCode("functions/unauthenticated"),
+        );
+      }
+    } finally {
+      await deleteApp(anonymous);
+    }
+  });
+
+  it("enrolls a participant with their signed consent form once", async () => {
+    const code = await issueCode({studyId: "test-study", participantId: "P001", maxUses: 1});
+    const participant = await createSignedInClient();
+    const other = await createSignedInClient();
+    try {
+      const lookup = httpsCallable(participant.functions, "lookupEnrollmentCode");
+      const enroll = httpsCallable<unknown, {studyId: string; participantId: string | null; enrolledAtMillis: number}>(
+        participant.functions,
+        "enrollInStudy",
+      );
+      const printedCode = `${code.slice(0, 6).toLowerCase()}-${code.slice(6)}`;
+
+      assert.deepEqual(
+        (await lookup({code: printedCode})).data,
+        {studyId: "test-study", participantId: "P001", alreadyEnrolled: false},
+      );
+
+      const consentFile = `studies/test-study/consents/${participant.uid}/consent.pdf`;
+      await assert.rejects(enroll({code, consentFile}), hasFunctionsCode("functions/failed-precondition"));
+      const storage = getStorage(participant.app, defaultBucket);
+      connectStorageEmulator(storage, "127.0.0.1", 9199);
+      await uploadBytes(
+        ref(storage, consentFile),
+        new TextEncoder().encode("%PDF-1.7\n%%EOF\n"),
+        {contentType: "application/pdf"},
+      );
+
+      const enrollment = (await enroll({code: printedCode, consentFile})).data;
+      assert.equal(enrollment.studyId, "test-study");
+      assert.equal(enrollment.participantId, "P001");
+      const user = (await getFirestore(admin).doc(`users/${participant.uid}`).get()).data();
+      assert.equal(user?.enrollment.enrollmentCode, code);
+      assert.equal(user?.enrollment.consentFile, consentFile);
+      assert.equal(user?.enrollment.enrolledAt.toMillis(), enrollment.enrolledAtMillis);
+      assert.equal((await getFirestore(admin).doc(`enrollmentCodes/${code}`).get()).data()?.useCount, 1);
+
+      assert.deepEqual(
+        (await lookup({code})).data,
+        {studyId: "test-study", participantId: "P001", alreadyEnrolled: true},
+      );
+      assert.deepEqual((await enroll({code})).data, enrollment);
+      assert.equal((await getFirestore(admin).doc(`enrollmentCodes/${code}`).get()).data()?.useCount, 1);
+
+      const firestore = getClientFirestore(participant.app);
+      connectFirestoreEmulator(firestore, "127.0.0.1", 8080);
+      await setDoc(doc(firestore, `users/${participant.uid}/chats/first`), {
+        studyId: "test-study",
+        createdAt: serverTimestamp(),
+        lastActivityAt: serverTimestamp(),
+      });
+
+      await assert.rejects(
+        httpsCallable(other.functions, "lookupEnrollmentCode")({code}),
+        hasFunctionsCode("functions/resource-exhausted"),
+      );
+      await assert.rejects(
+        httpsCallable(other.functions, "enrollInStudy")({code}),
+        hasFunctionsCode("functions/resource-exhausted"),
+      );
+    } finally {
+      await Promise.all([deleteApp(participant.app), deleteApp(other.app)]);
+    }
+  });
+
+  it("rejects codes that cannot enroll anyone", async () => {
+    const expired = await issueCode({studyId: "test-study", expiresAt: Timestamp.fromMillis(Date.now() - 1)});
+    const disabled = await issueCode({studyId: "test-study", disabled: true});
+    const participant = await createSignedInClient();
+    try {
+      const lookup = httpsCallable(participant.functions, "lookupEnrollmentCode");
+      const enroll = httpsCallable(participant.functions, "enrollInStudy");
+
+      await assert.rejects(lookup({code: "ab"}), hasFunctionsCode("functions/invalid-argument"));
+      await assert.rejects(lookup({code: "NOTISSUED1"}), hasFunctionsCode("functions/not-found"));
+      await assert.rejects(lookup({code: disabled}), hasFunctionsCode("functions/not-found"));
+      await assert.rejects(lookup({code: expired}), hasFunctionsCode("functions/failed-precondition"));
+      await assert.rejects(enroll({code: expired}), hasFunctionsCode("functions/failed-precondition"));
+      await assert.rejects(
+        enroll({code: disabled, consentFile: `studies/other-study/consents/${participant.uid}/consent.pdf`}),
+        hasFunctionsCode("functions/not-found"),
+      );
+      assert.equal((await getFirestore(admin).doc(`users/${participant.uid}`).get()).exists, false);
+    } finally {
+      await deleteApp(participant.app);
+    }
+  });
+
+  it("keeps a participant in the study they enrolled in", async () => {
+    const first = await issueCode({studyId: "test-study"});
+    const second = await issueCode({studyId: "other-study"});
+    const participant = await createSignedInClient();
+    try {
+      const enroll = httpsCallable(participant.functions, "enrollInStudy");
+      await enroll({code: first});
+
+      await assert.rejects(enroll({code: second}), hasFunctionsCode("functions/failed-precondition"));
+      await assert.rejects(
+        enroll({code: first, consentFile: `studies/test-study/consents/${participant.uid}/consent.txt`}),
+        hasFunctionsCode("functions/invalid-argument"),
+      );
+      assert.equal((await getFirestore(admin).doc(`enrollmentCodes/${second}`).get()).data()?.useCount, 0);
+    } finally {
+      await deleteApp(participant.app);
+    }
+  });
+});
+
 interface TestClient {
   app: FirebaseApp;
   functions: Functions;
+  uid: string;
 }
 
 interface ResponseResult {
@@ -320,8 +481,8 @@ async function createSignedInClient(): Promise<TestClient> {
   const otherFunctions = getFunctions(otherApp, "us-central1");
   connectAuthEmulator(otherAuth, "http://127.0.0.1:9099", {disableWarnings: true});
   connectFunctionsEmulator(otherFunctions, "127.0.0.1", 5001);
-  await signInAnonymously(otherAuth);
-  return {app: otherApp, functions: otherFunctions};
+  const {user} = await signInAnonymously(otherAuth);
+  return {app: otherApp, functions: otherFunctions, uid: user.uid};
 }
 
 async function createNonStreamingResponse(

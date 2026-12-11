@@ -29,6 +29,7 @@ The backend includes:
 
 - An authenticated Firebase callable function that accepts OpenAI Responses API payloads.
 - A callable that mints short-lived credentials for OpenAI Realtime API voice sessions layered on that chat.
+- Callables that enroll participants in a study with researcher-issued enrollment codes, and Security Rules for the chats, messages, survey responses, and signed consent forms the app stores per participant.
 - Optional RAG using study-specific documents and Firestore vector search.
 - Storage triggers that index uploaded PDF, plain-text, and Markdown documents.
 - Automatic removal of indexed context when a source document is deleted.
@@ -66,6 +67,59 @@ Audio never passes through Firebase. Besides audio, that endpoint receives the s
 Stored provider responses may have their own retention period. Each deployment must verify that the gateway's response-retention and deletion policies match the approved consent, study protocol, and Stanford data-handling requirements before launch.
 
 Documents uploaded to `studies/{studyId}/rag_files/{file}` are extracted, chunked, embedded, and stored in `studies/{studyId}/embeddings`. Supported content types are PDF, plain text, and Markdown. Deleting a source document removes its indexed chunks.
+
+### Study Enrollment
+
+Participants join a study with an enrollment code a researcher issued to them. Codes are stored in `enrollmentCodes/{code}`, which no client can read or write. The document ID is the normalized code: trimmed, uppercased, and without spaces and dashes, so `abcd-2345` and `ABCD 2345` name the same code. A normalized code has 4 to 32 letters and digits.
+
+| Field | Type | Purpose |
+| --- | --- | --- |
+| `studyId` | string | The study the code enrolls participants in. Required. |
+| `participantId` | string | An optional researcher label for the participant, copied into their enrollment. |
+| `maxUses` | number | How many participants may enroll with the code. Absent for any number. |
+| `useCount` | number | How many have, maintained by `enrollInStudy`. Absent counts as 0. |
+| `expiresAt` | timestamp | When the code stops working. Absent for never. |
+| `disabled` | boolean | `true` withdraws the code. |
+| `createdAt` | timestamp | When the code was issued. |
+
+A `null` optional field counts as absent. A code with a field of the wrong type is treated like a code that does not exist, and the functions log it.
+
+Two authenticated callables take the code as the participant typed it:
+
+- `lookupEnrollmentCode` takes `{code}` and returns `{studyId, participantId, alreadyEnrolled}` without using the code up, so the app can show the study's consent first. A participant who already enrolled with this code, for example before reinstalling the app, gets `alreadyEnrolled: true` even once the code has expired or been used up.
+- `enrollInStudy` takes `{code, consentFile}`, where `consentFile` is optional, and returns `{studyId, participantId, enrolledAtMillis}`. In one transaction it uses up one use of the code and records the enrollment in `users/{uid}`. Enrolling again in the same study returns the enrollment unchanged, without using up a code or replacing the consent form. An account enrolled in one study cannot enroll in another. A consent form has to be a PDF under `studies/{studyId}/consents/{uid}/` that the participant has already uploaded to the study bucket (`STORAGE_BUCKET`, by default `<project>.firebasestorage.app`), the one the storage triggers use.
+
+| Failure | Error code |
+| --- | --- |
+| The caller is not signed in. | `unauthenticated` |
+| The code or the consent form path is malformed. | `invalid-argument` |
+| The code does not exist or is disabled. | `not-found` |
+| The code has expired, the account is enrolled in another study, or the consent form has not been uploaded. | `failed-precondition` |
+| The code has been used up. | `resource-exhausted` |
+
+Researchers issue codes with [`create-enrollment-codes.ts`](functions/scripts/create-enrollment-codes.ts). It authenticates with Application Default Credentials, for example after `gcloud auth application-default login`, or writes to the Firestore emulator when `FIRESTORE_EMULATOR_HOST` is set. It never overwrites an existing code and prints the codes it created as CSV with the columns `code` and `participantId`:
+
+```bash
+cd functions
+npx tsx scripts/create-enrollment-codes.ts --project <project-id> --study edu.stanford.plainly.spineAI \
+  --count 20 --participant-prefix SPINE- --expires 2027-06-30T23:59:59-07:00 > ~/spine-codes.csv
+```
+
+`--participant-prefix` labels the participants `SPINE-001`, `SPINE-002`, and so on, and `--start-index` continues the numbering of an earlier batch. Each code admits one participant unless `--max-uses` says otherwise and has 8 characters unless `--length` says otherwise, drawn from letters and digits without the easily confused 0, O, 1, and I. An `--expires` date without a time means midnight UTC. Keep the CSV with the study's participant records, outside this repository.
+
+### Participant Data
+
+The app stores each participant's data under their own user document. The Firestore and Storage rules give every participant access to their own data only:
+
+| Path | Written by | Contents |
+| --- | --- | --- |
+| `users/{uid}` | `enrollInStudy` only | `enrollment`: `studyId`, `participantId`, `enrollmentCode`, `enrolledAt`, and `consentFile`, the Storage path of the signed consent form or `null`. The participant can read it. |
+| `users/{uid}/chats/{chatId}` | The enrolled participant | `studyId`, which must be the enrolled study, `createdAt`, `lastActivityAt`, and optionally a `title` of at most 200 characters and a `preview` of at most 500. Only `lastActivityAt`, `title`, and `preview` can change, and chats cannot be deleted. |
+| `users/{uid}/chats/{chatId}/messages/{messageId}` | The participant | `role`, either `user` or `assistant`, `content` of at most 100,000 characters, and `createdAt`. Messages cannot be changed or deleted. |
+| `users/{uid}/surveyResponses/{surveyId}-{occurrence}` | The enrolled participant | `studyId`, `surveyId`, `occurrence`, an integer of at least 0, `startedAt`, `completedAt`, the `answers` list, and optionally a `questionnaireResponse` string. Responses cannot be changed or deleted. |
+| `studies/{studyId}/consents/{uid}/{file}.pdf` in Storage | The participant | The signed consent form, an `application/pdf` file under 20 MiB. It cannot be replaced, and clients cannot read it back. |
+
+Enrollment codes, the indexed study context, and the functions' own records stay out of every client's reach.
 
 ## Development
 
@@ -167,8 +221,9 @@ The deployment workflow validates the project before deploying. Pushes to `main`
 
 | Path | Purpose |
 | --- | --- |
-| [`functions/src/functions`](functions/src/functions) | Callable chat and realtime session functions and Storage triggers. |
-| [`functions/src/services`](functions/src/services) | Chat, realtime session, extraction, chunking, embedding, indexing, and context services. |
+| [`functions/src/functions`](functions/src/functions) | Callable chat, realtime session, and enrollment functions and Storage triggers. |
+| [`functions/src/services`](functions/src/services) | Chat, realtime session, enrollment, extraction, chunking, embedding, indexing, and context services. |
+| [`functions/scripts`](functions/scripts) | Researcher tools, such as creating enrollment codes and managing RAG document metadata. |
 | [`web`](web) | Optional React comparison client for local development. |
 | [`firestore.rules`](firestore.rules) | Firestore access rules. |
 | [`storage.rules`](storage.rules) | Cloud Storage access rules. |
