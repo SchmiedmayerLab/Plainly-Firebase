@@ -390,6 +390,29 @@ describe("Study data rules", () => {
     await assertFails(firestore("other-user").doc("users/owner/surveyResponses/weekly-2").get());
   });
 
+  it("lets a participant see which of their chats are flagged, and nothing about the flags", async () => {
+    await seed({
+      "users/owner": enrolled(),
+      "users/owner/flaggedChats/chat": {studyId: "study", categories: ["self_harm"], lastFlaggedAt: now},
+      "studies/study/safetyFlags/flag": {uid: "owner", chatId: "chat", category: "self_harm", reason: "Because."},
+    });
+    const owner = firestore("owner");
+
+    await assertSucceeds(owner.doc("users/owner/flaggedChats/chat").get());
+    await assertSucceeds(owner.collection("users/owner/flaggedChats").where("studyId", "==", "study").get());
+    await assertFails(firestore("other-user").doc("users/owner/flaggedChats/chat").get());
+    await assertFails(firestore().doc("users/owner/flaggedChats/chat").get());
+
+    await assertFails(owner.doc("users/owner/flaggedChats/chat").delete());
+    await assertFails(owner.doc("users/owner/flaggedChats/chat").update({categories: []}));
+    await assertFails(owner.doc("users/owner/flaggedChats/new").set({studyId: "study", categories: []}));
+
+    await assertFails(owner.doc("studies/study/safetyFlags/flag").get());
+    await assertFails(owner.collection("studies/study/safetyFlags").where("uid", "==", "owner").get());
+    await assertFails(owner.doc("studies/study/safetyFlags/flag").delete());
+    await assertFails(owner.doc("studies/study/safetyFlags/new").set({uid: "owner"}));
+  });
+
   it("keeps enrollment codes and the functions' own records from clients", async () => {
     await seed({
       "enrollmentCodes/ABCD2345": {studyId: "study", maxUses: 1, useCount: 0},

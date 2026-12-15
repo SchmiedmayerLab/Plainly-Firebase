@@ -17,6 +17,7 @@ import {
 } from "openai/resources/responses/responses";
 import {CITATION_DELIMITER, CITATION_START, CITATION_STOP} from "./citation-marker";
 import {ResponseBody, streamEvents} from "./chat-service";
+import {SafetyCategory, SafetySource, VERDICT_FORMAT_NAME} from "../safety/safety-verdict";
 
 const schemaValidator = new Ajv({strict: false});
 
@@ -28,6 +29,11 @@ export interface MockOpenAIClientOptions {
   validateResponseState?: boolean;
   returnFunctionCall?: boolean;
   citeRetrievedContext?: boolean;
+  /** What the safety check finds in everything a participant writes. */
+  flagParticipant?: SafetyCategory;
+  /** What the safety check finds in every answer. */
+  flagAnswer?: SafetyCategory;
+  rejectSafetyCheck?: boolean;
 }
 
 const EXPECTED_CONTINUATION = "Tell me more about my health records.";
@@ -44,6 +50,9 @@ export function createMockOpenAIClient(
   return {
     responses: {
       create: async (body: ResponseBody) => {
+        if (requestsSafetyVerdict(body)) {
+          return mockSafetyVerdict(body, options);
+        }
         validateToolSchemas(body.tools);
         if (options.validateResponseState) {
           validateIncrementalResponseState(body);
@@ -109,6 +118,26 @@ export function createMockOpenAIClient(
       },
     },
   } as unknown as OpenAI;
+}
+
+/** Whether this is the safety check of a message rather than the participant's chat request. */
+function requestsSafetyVerdict(body: ResponseBody): boolean {
+  const format = body.text?.format;
+  return format?.type === "json_schema" && format.name === VERDICT_FORMAT_NAME;
+}
+
+function mockSafetyVerdict(body: ResponseBody, options: MockOpenAIClientOptions): Response {
+  if (options.rejectSafetyCheck) {
+    throw mockApiError(500, "Mock safety check failed.", "mock_safety_check");
+  }
+  const {textToCheck} = JSON.parse(body.input as string) as {textToCheck: {from: SafetySource}};
+  const category = textToCheck.from === "participant" ? options.flagParticipant : options.flagAnswer;
+  return mockResponse(
+    body.model ?? "test-model",
+    JSON.stringify({reason: "Mock verdict.", category: category ?? "none"}),
+    `resp-plainly-emulator-${randomUUID()}`,
+    `msg-plainly-emulator-${randomUUID()}`,
+  );
 }
 
 /** Whether this is the RAG interceptor's planning call rather than the participant's chat request. */
