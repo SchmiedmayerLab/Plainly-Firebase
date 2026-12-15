@@ -7,11 +7,13 @@
 //
 
 import {randomInt} from "node:crypto";
+import {mkdir} from "node:fs/promises";
 import {parseArgs} from "node:util";
 import {initializeApp} from "firebase-admin/app";
 import {FieldValue, Firestore, getFirestore, Timestamp} from "firebase-admin/firestore";
 import {STUDY_ID_PATTERN} from "../src/functions/callable-request";
 import {NORMALIZED_ENROLLMENT_CODE_PATTERN} from "../src/services/enrollment/enrollment-code";
+import {writeEnrollmentQRCode} from "./enrollment-qr-code";
 
 /** Letters and digits without the 0, O, 1, and I a participant could mistake for one another. */
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -23,7 +25,7 @@ const ALREADY_EXISTS = 6;
 
 const USAGE = `Usage: npx tsx scripts/create-enrollment-codes.ts --project <id> --study <id> --count <n>
          [--participant-prefix <prefix>] [--start-index <n>] [--max-uses <n>] [--expires <ISO date>] [--length <n>]
-         [--consent-outside-app]
+         [--consent-outside-app] [--qr-codes <directory>]
 
 Creates <count> enrollment codes for the study and prints them as CSV (code,participantId) to stdout.
 
@@ -36,7 +38,9 @@ Creates <count> enrollment codes for the study and prints them as CSV (code,part
   --expires             When the codes stop working, e.g. 2027-06-30 or 2027-06-30T23:59:59-07:00.
   --length              Characters per code, 4 to 32 (default 8).
   --consent-outside-app For a study that collects consent outside the app: lets participants enroll without
-                        uploading a signed consent form.`;
+                        uploading a signed consent form.
+  --qr-codes            Also saves each code as a QR code image (PNG) in this directory, for participants to scan in
+                        Plainly instead of typing the code.`;
 
 interface Options {
   project: string;
@@ -48,6 +52,7 @@ interface Options {
   expiresAt?: Timestamp;
   length: number;
   consentOutsideApp: boolean;
+  qrCodeDirectory?: string;
 }
 
 interface EnrollmentCodeDocument {
@@ -88,6 +93,7 @@ function parseOptions(): Options {
         "expires": {type: "string"},
         "consent-outside-app": {type: "boolean"},
         "length": {type: "string"},
+        "qr-codes": {type: "string"},
         "help": {type: "boolean", short: "h"},
       },
       strict: true,
@@ -105,6 +111,7 @@ function parseOptions(): Options {
     fail("--study is required and may only contain letters, digits, '.', '_', and '-'.");
   }
   if (values.count === undefined) fail("--count is required.");
+  if (values["qr-codes"] === "") fail("--qr-codes must name a directory.");
 
   let expiresAt: Timestamp | undefined;
   if (values.expires !== undefined) {
@@ -130,6 +137,7 @@ function parseOptions(): Options {
     expiresAt,
     length,
     consentOutsideApp: values["consent-outside-app"] === true,
+    qrCodeDirectory: values["qr-codes"],
   };
 }
 
@@ -159,6 +167,10 @@ function csvCell(value: string | undefined): string {
 
 async function main() {
   const options = parseOptions();
+  // Before the first code is stored, so a directory that cannot be created leaves none without its image.
+  if (options.qrCodeDirectory !== undefined) {
+    await mkdir(options.qrCodeDirectory, {recursive: true});
+  }
   const firestore = getFirestore(initializeApp({projectId: options.project}));
   const emulator = process.env.FIRESTORE_EMULATOR_HOST;
   console.error(
@@ -184,6 +196,12 @@ async function main() {
     });
     // Printed as each code is stored, so the codes of a batch that fails partway are not lost.
     process.stdout.write(`${code},${csvCell(participantId)}\n`);
+    if (options.qrCodeDirectory !== undefined) {
+      await writeEnrollmentQRCode(options.qrCodeDirectory, {studyId: options.studyId, code, participantId});
+    }
+  }
+  if (options.qrCodeDirectory !== undefined) {
+    console.error(`Saved ${options.count} QR code(s) in ${options.qrCodeDirectory}.`);
   }
 }
 

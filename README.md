@@ -105,7 +105,11 @@ npx tsx scripts/create-enrollment-codes.ts --project <project-id> --study edu.st
   --count 20 --participant-prefix SPINE- --expires 2027-06-30T23:59:59-07:00 > ~/spine-codes.csv
 ```
 
-`--participant-prefix` labels the participants `SPINE-001`, `SPINE-002`, and so on, and `--start-index` continues the numbering of an earlier batch. Each code admits one participant unless `--max-uses` says otherwise and has 8 characters unless `--length` says otherwise, drawn from letters and digits without the easily confused 0, O, 1, and I. An `--expires` date without a time means midnight UTC. Codes for a study that collects consent outside the app need `--consent-outside-app`, which stores `consentOutsideApp: true` on the code; without it, a participant's first enrollment requires their signed consent form. Keep the CSV with the study's participant records, outside this repository.
+`--participant-prefix` labels the participants `SPINE-001`, `SPINE-002`, and so on, and `--start-index` continues the numbering of an earlier batch. Each code admits one participant unless `--max-uses` says otherwise and has 8 characters unless `--length` says otherwise, drawn from letters and digits without the easily confused 0, O, 1, and I. An `--expires` date without a time means midnight UTC. Codes for a study that collects consent outside the app need `--consent-outside-app`, which stores `consentOutsideApp: true` on the code; without it, a participant's first enrollment requires their signed consent form.
+
+`--qr-codes <directory>` also saves each code as a QR code image, named after the participant and the code, such as `SPINE-001_ABCD2345.png`. Participants scan it in Plainly instead of typing the code; the server checks the code either way. The image holds `{"s": "<study>", "c": "<code>"}`.
+
+Anyone with a code can enroll with it, so keep the CSV and the images with the study's participant records, outside this repository.
 
 ### Participant Data
 
