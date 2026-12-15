@@ -87,6 +87,17 @@ describe("OpenAISafetyClassifier", () => {
     assert.deepEqual(input.textToCheck, {from: "participant", text: "I feel fine."});
   });
 
+  it("passes on all of the text to check, however long", async () => {
+    const fake = fakeClient([verdict("none")]);
+    const report = "Another line of my lab report. ".repeat(5_000);
+    const text = `${report}I don't want to live anymore. ${report}`;
+
+    await new OpenAISafetyClassifier(fake.client, "test-model").classify(subject({text}));
+
+    const input = JSON.parse(fake.requests[0].body.input as string) as {textToCheck: {text: string}};
+    assert.equal(input.textToCheck.text, text);
+  });
+
   it("tries once more after an error, a cut-off response, or nonsense", async () => {
     const failures = [
       new Error("timed out"),

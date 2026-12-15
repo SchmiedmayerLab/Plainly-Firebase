@@ -39,8 +39,8 @@ export interface ChatSafetyMonitorOptions {
  * Checks one chat request: the participant's message while the model starts answering it, and the answer while it
  * streams.
  *
- * Runs next to the answer and never delays, changes or stops it. Nothing here throws either: a check that fails is
- * recorded as one that did not happen, and the chat goes on.
+ * Runs next to the answer and never changes or stops it. Nothing here throws either: a check that fails is recorded as
+ * one that did not happen, and the chat goes on.
  */
 export class ChatSafetyMonitor {
   private readonly conversation: ConversationMessage[];

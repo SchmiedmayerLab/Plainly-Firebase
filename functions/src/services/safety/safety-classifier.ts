@@ -20,7 +20,6 @@ import {
 /** How many messages before the checked text the classifier sees. */
 const CONTEXT_MESSAGES = 6;
 const MAX_CONTEXT_MESSAGE_LENGTH = 2_000;
-const MAX_TEXT_LENGTH = 60_000;
 const MAX_OUTPUT_TOKENS = 300;
 const ATTEMPTS = 2;
 const ATTEMPT_TIMEOUT_MS = 6_000;
@@ -76,11 +75,13 @@ function classifierInput({source, text, conversation}: SafetySubject): string {
       from: message.role === "user" ? "participant" : "assistant",
       text: shortened(message.content, MAX_CONTEXT_MESSAGE_LENGTH),
     })),
-    textToCheck: {from: source, text: shortened(text, MAX_TEXT_LENGTH)},
+    // Never shortened: what was left out would pass as checked. The provider refuses a text that is too long, and the
+    // message then counts as unchecked.
+    textToCheck: {from: source, text},
   });
 }
 
-/** Leaves out the middle of a long text: what matters most tends to stand at its start or its end. */
+/** Leaves out the middle of a long message that is only there for context. */
 function shortened(text: string, maxLength: number): string {
   if (text.length <= maxLength) {
     return text;

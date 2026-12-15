@@ -62,14 +62,14 @@ The endpoint accepts only Plainly's configured model identifiers and client-side
 
 ### Safety Check
 
-The `chat` function has a second model check every request of the participant's own chat, which it recognizes by the `get_resources` tool. The check runs next to the answer: it starts together with it, never delays, changes, or stops it, and a client cannot turn it off.
+The `chat` function has a second model check every request of the participant's own chat, which it recognizes by the `get_resources` tool. The check runs next to the answer: it starts together with it, never changes or stops it, and a client cannot turn it off.
 
 | Checked | When | Flagged as |
 | --- | --- | --- |
 | What the participant wrote | When the request arrives, before anything that can fail | `self_harm`, `medical_emergency` |
 | The answer | While it streams, at the end of a sentence after every 600 new characters, one check at a time, and once in full at the end | `self_harm`, `medical_advice` |
 
-Explaining a result is not medical advice; telling the participant what to do about a treatment is. [`safety-verdict.ts`](functions/src/services/safety/safety-verdict.ts) holds the categories and the classifier's instructions. The classifier sees up to six earlier messages for context. A check gets two attempts of six seconds each, and the provider is told not to store it.
+Explaining a result is not medical advice; telling the participant what to do about a treatment is. [`safety-verdict.ts`](functions/src/services/safety/safety-verdict.ts) holds the categories and the classifier's instructions. The classifier sees all of the text to check and up to six earlier messages for context. A text too long for the model counts as unchecked. A check gets two attempts of six seconds each, and the provider is told not to store it.
 
 **What the client sends.** The callable takes the Responses API request as a JSON string, or an object `{request, chat}` with that string and the chat it belongs to: `{id, messages: [{id, role, content}]}`, at most 50 messages, oldest first, including the one being answered. The context is optional, and what gets checked never depends on it. Without it, a continued conversation is checked message by message and its flags name no chat.
 
@@ -77,7 +77,7 @@ Explaining a result is not medical advice; telling the participant what to do ab
 
 - `{"type": "plainly.safety", "source": "participant", "result": "clear" | "flagged" | "unchecked"}`, exactly once for a request that carries a participant's message, and also when the answer fails. A flagged one has a `category`.
 - `{"type": "plainly.safety", "source": "assistant", "result": "flagged", "category": …}`, at most once per category.
-- `{"type": "plainly.answer_finished"}` when the answer is complete and only verdicts can follow.
+- `{"type": "plainly.answer_finished"}` when the answer is complete and only verdicts can follow. A client that goes on from here never waits for the check. One that does not know the event waits for the stream to end, which takes about a second longer, and up to twelve while the classifier is failing. The function cannot end the stream earlier without risking that a flag is not recorded.
 
 A request that does not stream gets no events, but its flags are recorded.
 

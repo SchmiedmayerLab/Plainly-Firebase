@@ -119,7 +119,8 @@ export async function handleChatRequest(
   try {
     return await answerChatRequest({responseBody, uid, studyId, streamingResponse, serviceOptions, safety}, services);
   } finally {
-    // The function may be suspended as soon as it returns, so it stays until every verdict is recorded.
+    // The function may be suspended as soon as it returns, so it stays until every verdict is recorded. The app does
+    // not wait for that after `plainly.answer_finished`; only versions that do not know the event do.
     await safety?.finish();
   }
 }
