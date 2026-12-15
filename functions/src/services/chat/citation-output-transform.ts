@@ -21,6 +21,7 @@ import {
   extractCitations,
   leavesGap,
 } from "./citation-marker";
+import {outputText} from "./chat-service";
 import {CitationSource} from "./citation-source";
 import {OutputTransform} from "./output-transform";
 
@@ -342,11 +343,4 @@ function markerBoundary(buffered: string): number {
     return buffered.length;
   }
   return buffered.length - start > MAX_MARKER_LENGTH ? buffered.length : start;
-}
-
-function outputText(output: ResponseOutputItem[]): string {
-  return output
-    .flatMap((item) => item.type === "message" ? item.content : [])
-    .flatMap((content) => content.type === "output_text" ? [content.text] : [])
-    .join("");
 }

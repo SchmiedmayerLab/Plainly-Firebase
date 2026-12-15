@@ -25,6 +25,9 @@ export type ResponseBody =
 /** Callback invoked for each chunk during a streaming response. */
 export type OnChunk = (data: string) => Promise<boolean>;
 
+/** Callback invoked with each piece of the answer's text, as the participant gets to read it. */
+export type OnAnswerText = (text: string) => void;
+
 const streamingErrorSequenceNumbers = new WeakMap<object, number>();
 
 /** Returns the next event sequence number for an error raised while forwarding a stream. */
@@ -43,16 +46,21 @@ export class ChatService {
     private readonly responsesStreamingSupported = true,
   ) {}
 
-  async chatNonStreaming(body: ResponseCreateParamsNonStreaming): Promise<string> {
+  async chatNonStreaming(body: ResponseCreateParamsNonStreaming, onAnswerText?: OnAnswerText): Promise<string> {
     const {body: updatedBody, transforms} = await this.applyInterceptors(body);
-    const response = await this.openai.responses.create({
+    const response = transformResponse(transforms, await this.openai.responses.create({
       ...updatedBody,
       stream: false,
-    });
-    return JSON.stringify(responseWithoutInstructions(transformResponse(transforms, response)));
+    }));
+    onAnswerText?.(outputText(response.output));
+    return JSON.stringify(responseWithoutInstructions(response));
   }
 
-  async chatStreaming(body: ResponseCreateParamsStreaming, onChunk: OnChunk): Promise<void> {
+  async chatStreaming(
+    body: ResponseCreateParamsStreaming,
+    onChunk: OnChunk,
+    onAnswerText?: OnAnswerText,
+  ): Promise<void> {
     const {body: updatedBody, transforms} = await this.applyInterceptors(body);
     let hasCommittedConversation = false;
     let receivedEvent = false;
@@ -60,6 +68,9 @@ export class ChatService {
     // A transform can inject events of its own, so the upstream numbering no longer describes what
     // the client receives; every forwarded event is numbered here instead.
     const forwardEvent = async (event: ResponseStreamEvent): Promise<boolean> => {
+      if (event.type === "response.output_text.delta") {
+        onAnswerText?.(event.delta);
+      }
       const sanitizedEvent = {
         ...eventWithoutInstructions(event),
         sequence_number: nextForwardedSequenceNumber++,
@@ -143,6 +154,14 @@ export class ChatService {
     }
     return {body: current, transforms};
   }
+}
+
+/** The text of everything a response says, without the refusals and tool calls in it. */
+export function outputText(output: ResponseOutputItem[]): string {
+  return output
+    .flatMap((item) => item.type === "message" ? item.content : [])
+    .flatMap((content) => content.type === "output_text" ? [content.text] : [])
+    .join("");
 }
 
 function transformResponse(transforms: OutputTransform[], response: Response): Response {

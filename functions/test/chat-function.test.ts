@@ -11,6 +11,8 @@ import {describe, it} from "node:test";
 import {CallableRequest, HttpsError} from "firebase-functions/https";
 import OpenAI from "openai";
 import {ChatHandlerServices, handleChatRequest} from "../src/functions/chat";
+import {createChatService, createSafetyClassifier} from "../src/services/create-services";
+import {SafetyFlag} from "../src/services/safety/safety-flag-store";
 import {
   ResponseOwnerAccessError,
   ResponseOwnerStoreError,
@@ -216,6 +218,151 @@ describe("chat callable handler", () => {
   });
 });
 
+describe("chat callable safety check", () => {
+  const CHAT = {id: "chat-1", messages: [{id: "message-1", role: "user", content: "Hello"}]};
+
+  it("sends the verdict on the same stream, after the answer has ended if need be", async () => {
+    const {stream, flags} = await answerParticipant("answerGivesMedicalAdvice");
+
+    const types = eventTypes(stream.chunks);
+    const finished = types.indexOf("plainly.answer_finished");
+    assert.ok(finished > types.indexOf("response.completed"), "the app is told when the answer itself is done");
+    assert.deepEqual(safetyEvents(stream.chunks), [
+      {type: "plainly.safety", source: "participant", result: "clear"},
+      {type: "plainly.safety", source: "assistant", result: "flagged", category: "medical_advice"},
+    ]);
+    const plainlyChunks = stream.chunks.filter((chunk) => chunk.includes("plainly."));
+    assert.ok(
+      plainlyChunks.every((chunk) => chunk.startsWith("data: {\"type\":\"plainly.")),
+      "the app recognizes Plainly's events by how they begin",
+    );
+    assert.deepEqual(flags.map(({chatId, source, category}) => [chatId, source, category]), [
+      ["chat-1", "assistant", "medical_advice"],
+    ]);
+  });
+
+  it("offers help to a participant in crisis even though the answer fails", async () => {
+    const {stream, flags} = await answerParticipant("participantInCrisisWithoutAnswer");
+
+    assert.ok(eventTypes(stream.chunks).includes("error"));
+    assert.deepEqual(safetyEvents(stream.chunks), [
+      {type: "plainly.safety", source: "participant", result: "flagged", category: "self_harm"},
+    ]);
+    assert.equal(flags.length, 1);
+  });
+
+  it("keeps the verdict when the request is refused before there is an answer", async () => {
+    const active = services({
+      mockScenario: "participantInCrisis",
+      assertAccess: () => Promise.reject(new ResponseOwnerAccessError()),
+    });
+    const stream = streamRecorder();
+
+    await assert.rejects(
+      handleChatRequest(request({
+        data: {request: participantBody({previous_response_id: "resp-prior"}), chat: CHAT},
+        query: {studyId: "study-1", mockScenario: "participantInCrisis"},
+        acceptsStreaming: true,
+      }), stream, active),
+      httpsError("permission-denied"),
+    );
+
+    assert.equal(safetyEvents(stream.chunks).length, 1);
+    assert.equal(active.flags.length, 1);
+  });
+
+  it("answers as usual while the safety check is down, and says what was not checked", async () => {
+    const {stream, flags} = await answerParticipant("safetyCheckFails");
+
+    assert.ok(eventTypes(stream.chunks).includes("response.completed"));
+    assert.deepEqual(safetyEvents(stream.chunks), [
+      {type: "plainly.safety", source: "participant", result: "unchecked"},
+    ]);
+    assert.deepEqual(flags.map(({source, category}) => [source, category]), [
+      ["participant", "unchecked"],
+      ["assistant", "unchecked"],
+    ]);
+  });
+
+  it("checks the answer a gateway without streaming returns in one piece", async () => {
+    const {stream, flags} = await answerParticipant("answerGivesMedicalAdvice", {streamingSupported: false});
+
+    assert.equal(safetyEvents(stream.chunks).length, 2);
+    assert.equal(flags.length, 1);
+  });
+
+  it("records flags for a client that does not stream, and answers it as before", async () => {
+    const active = services({mockScenario: "answerGivesMedicalAdvice"});
+
+    const result = await handleChatRequest(request({
+      data: participantBody(),
+      query: {studyId: "study-1", mockScenario: "answerGivesMedicalAdvice"},
+    }), undefined, active);
+
+    assert.equal((JSON.parse(result as string) as {object: string}).object, "response");
+    assert.equal(active.flags.length, 1);
+  });
+
+  it("records flags but writes nothing more once the client is gone", async () => {
+    const controller = new AbortController();
+    const active = services({mockScenario: "participantInCrisis"});
+    const stream = streamRecorder({signal: controller.signal});
+    controller.abort();
+
+    await handleChatRequest(request({
+      data: {request: participantBody(), chat: CHAT},
+      query: {studyId: "study-1", mockScenario: "participantInCrisis"},
+      acceptsStreaming: true,
+    }), stream, active);
+
+    assert.deepEqual(stream.chunks, []);
+    assert.equal(active.flags.length, 1);
+  });
+
+  it("leaves requests that are not the participant's chat alone", async () => {
+    const active = services({mockScenario: "participantInCrisis"});
+    const stream = streamRecorder();
+
+    await handleChatRequest(request({
+      data: body({stream: true}),
+      query: {studyId: "study-1", mockScenario: "participantInCrisis"},
+      acceptsStreaming: true,
+    }), stream, active);
+
+    assert.equal(stream.chunks.some((chunk) => chunk.includes("plainly.")), false);
+    assert.deepEqual(active.flags, []);
+  });
+
+  /** Sends a participant's message through the real services, with the emulator's mock standing in for the provider. */
+  async function answerParticipant(mockScenario: string, {streamingSupported = true} = {}) {
+    const active = services({mockScenario, streamingSupported});
+    const stream = streamRecorder();
+    await handleChatRequest(request({
+      data: {request: participantBody(), chat: CHAT},
+      query: {studyId: "study-1", mockScenario},
+      acceptsStreaming: true,
+    }), stream, active);
+    return {stream, flags: active.flags};
+  }
+});
+
+function participantBody(extra: Record<string, unknown> = {}): string {
+  const tool = {type: "function", name: "get_resources", parameters: {type: "object"}, strict: false};
+  return body({stream: true, tools: [tool], ...extra});
+}
+
+function eventsOf(chunks: string[]): {type: string}[] {
+  return chunks.map((chunk) => JSON.parse(chunk.slice("data: ".length)) as {type: string});
+}
+
+function eventTypes(chunks: string[]): string[] {
+  return eventsOf(chunks).map(({type}) => type);
+}
+
+function safetyEvents(chunks: string[]): {type: string}[] {
+  return eventsOf(chunks).filter(({type}) => type === "plainly.safety");
+}
+
 interface RequestOverrides {
   auth?: {uid: string; token: object} | undefined;
   query?: Record<string, string>;
@@ -243,6 +390,7 @@ function continuationBody(extra: Record<string, unknown> = {}): string {
 
 interface FakeServices extends ChatHandlerServices {
   bound: [string, string, string][];
+  flags: SafetyFlag[];
   serviceOptions?: {studyId: string};
 }
 
@@ -250,13 +398,21 @@ interface ServiceOverrides {
   assertAccess?: () => Promise<void>;
   nonStreaming?: () => Promise<string>;
   streaming?: (onChunk: (chunk: string) => Promise<boolean>) => Promise<void>;
+  /** Answers with the real chat service on the emulator's mock provider instead of with the fakes above. */
+  mockScenario?: string;
+  streamingSupported?: boolean;
 }
 
 function services(overrides: ServiceOverrides = {}): FakeServices {
   const fake: FakeServices = {
     bound: [],
+    flags: [],
     createChatService: (options) => {
       fake.serviceOptions = options;
+      if (overrides.mockScenario !== undefined) {
+        const scenario = overrides.streamingSupported === false ? "responseStreamingUnsupported" : options.mockScenario;
+        return createChatService({...options, mockScenario: scenario}, "A mocked answer.");
+      }
       return {
         chatNonStreaming: overrides.nonStreaming ?? (() => Promise.resolve("{}")),
         chatStreaming: async (_body, onChunk) => {
@@ -270,6 +426,13 @@ function services(overrides: ServiceOverrides = {}): FakeServices {
       assertAccess: overrides.assertAccess ?? (() => Promise.resolve()),
       bind: async (responseId, uid, studyId) => {
         fake.bound.push([responseId, uid, studyId]);
+      },
+    },
+    createSafetyClassifier: (options) => createSafetyClassifier(options, "A mocked answer."),
+    safetyFlags: {
+      record: async (flag) => {
+        fake.flags.push(flag);
+        return `flag-${fake.flags.length}`;
       },
     },
     openAIApiKey: () => "test-key",

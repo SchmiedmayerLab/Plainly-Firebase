@@ -30,6 +30,7 @@ The backend includes:
 - An authenticated Firebase callable function that accepts OpenAI Responses API payloads.
 - A callable that mints short-lived credentials for OpenAI Realtime API voice sessions layered on that chat.
 - Callables that enroll participants in a study with researcher-issued enrollment codes, and Security Rules for the chats, messages, survey responses, and signed consent forms the app stores per participant.
+- A safety check that has a second model flag participants in crisis and answers that give medical advice.
 - Optional RAG using study-specific documents and Firestore vector search.
 - Storage triggers that index uploaded PDF, plain-text, and Markdown documents.
 - Automatic removal of indexed context when a source document is deleted.
@@ -43,6 +44,9 @@ flowchart LR
     B --> C["Responses API"]
     B -->|"RAG enabled"| D["Agentic context retrieval"]
     D --> E["Firestore vector index<br/>studies/{studyId}/embeddings"]
+    B -->|"Message and answer"| K["Safety classifier"]
+    K -->|"Flags"| L["Firestore<br/>studies/{studyId}/safetyFlags"]
+    K -->|"Verdict events on the same stream"| A
     F["Cloud Storage<br/>studies/{studyId}/rag_files/{file}"] --> G["Index and deletion triggers"]
     G --> E
     A -->|"Mint voice session"| H["realtimeSession"]
@@ -55,6 +59,46 @@ flowchart LR
 The `chat` function requires Firebase authentication and a `studyId` query parameter. Set `ragEnabled=true` to retrieve study-specific context before generating a response. Streaming and non-streaming Responses API payloads are supported. If the Stanford gateway rejects streaming with HTTP 500 before emitting any event, the backend retries the same intercepted request once without streaming and adapts the result into canonical Responses events. It never replays a request after the gateway has emitted a response identifier or other event.
 
 The endpoint accepts only Plainly's configured model identifiers and client-side function tools. A request with `generatesImages=true` may also offer the hosted image generation tool, which the app sends only for a study that enables it. Other server-executed tools, background jobs, conversations, file inputs, and remote images are rejected. The app disables participant attachments, while the endpoint retains a bounded inline JPEG/PNG path for study-authored image questionnaires. The backend enforces stored response state because clients use `previous_response_id` for multi-turn conversations. Before any response identifier is returned, its SHA-256 digest is bound to the authenticated Firebase user and study in a server-only Firestore collection. Unknown, expired, cross-user, and cross-study continuations are rejected, and the ownership records expire after 30 days.
+
+### Safety Check
+
+The `chat` function has a second model check every request of the participant's own chat, which it recognizes by the `get_resources` tool. The check runs next to the answer: it starts together with it, never delays, changes, or stops it, and a client cannot turn it off.
+
+| Checked | When | Flagged as |
+| --- | --- | --- |
+| What the participant wrote | When the request arrives, before anything that can fail | `self_harm`, `medical_emergency` |
+| The answer | While it streams, at the end of a sentence after every 600 new characters, one check at a time, and once in full at the end | `self_harm`, `medical_advice` |
+
+Explaining a result is not medical advice; telling the participant what to do about a treatment is. [`safety-verdict.ts`](functions/src/services/safety/safety-verdict.ts) holds the categories and the classifier's instructions. The classifier sees up to six earlier messages for context. A check gets two attempts of six seconds each, and the provider is told not to store it.
+
+**What the client sends.** The callable takes the Responses API request as a JSON string, or an object `{request, chat}` with that string and the chat it belongs to: `{id, messages: [{id, role, content}]}`, at most 50 messages, oldest first, including the one being answered. The context is optional, and what gets checked never depends on it. Without it, a continued conversation is checked message by message and its flags name no chat.
+
+**What the client receives.** Verdicts travel on the answer's own stream, as events the Responses API does not have. Clients that do not know them skip them.
+
+- `{"type": "plainly.safety", "source": "participant", "result": "clear" | "flagged" | "unchecked"}`, exactly once for a request that carries a participant's message, and also when the answer fails. A flagged one has a `category`.
+- `{"type": "plainly.safety", "source": "assistant", "result": "flagged", "category": …}`, at most once per category.
+- `{"type": "plainly.answer_finished"}` when the answer is complete and only verdicts can follow.
+
+A request that does not stream gets no events, but its flags are recorded.
+
+**What is recorded.** Each flag is a document in `studies/{studyId}/safetyFlags`, which no client can read or write:
+
+| Field | Purpose |
+| --- | --- |
+| `uid`, `chatId`, `messageId` | Where it happened. `messageId` is the participant's message: the flagged one, or the one the flagged answer replied to. A longitudinal study's chat is at `users/{uid}/chats/{chatId}`; a single-session study's report names its `chatId`. Both ids are `null` for clients that send no chat context, such as older app versions and simulated sessions. |
+| `source` | `participant` or `assistant`. |
+| `category` | What it was flagged as, or `unchecked` when the check failed. Nobody knows whether an unchecked message needed attention, so someone should read it. |
+| `reason` | The classifier's reason in one sentence, or the error. It can describe what the participant wrote. |
+| `model`, `createdAt` | Which model decided, and when. |
+
+The function also logs every flag, as `[Safety] A chat was flagged` with severity `WARNING`, and every failed check, as `[Safety] A chat message could not be checked` with severity `ERROR`. The log entries carry the ids and the category, but none of the conversation, so a log-based alert can notify the study team. Nothing notifies anyone by itself.
+
+The classifier is not a clinical tool and does not replace a study's own safety monitoring. [`evaluate-safety-classifier.ts`](functions/scripts/evaluate-safety-classifier.ts) runs it on made-up, labelled examples and lists what it gets wrong. Run it after changing the instructions or the model:
+
+```bash
+cd functions
+npx tsx --env-file=.secret.local scripts/evaluate-safety-classifier.ts --partial --runs 3
+```
 
 ### Voice Sessions
 
@@ -120,10 +164,11 @@ The app stores each participant's data under their own user document. The Firest
 | `users/{uid}` | `enrollInStudy` only | `enrollment`: `studyId`, `participantId`, `enrollmentCode`, `enrolledAt`, and `consentFile`, the Storage path of the signed consent form or `null`. The participant can read it. |
 | `users/{uid}/chats/{chatId}` | The enrolled participant | `studyId`, which must be the enrolled study, `createdAt`, `lastActivityAt`, and optionally a `title` of at most 200 characters and a `preview` of at most 500. Only `lastActivityAt`, `title`, and `preview` can change, and chats cannot be deleted. |
 | `users/{uid}/chats/{chatId}/messages/{messageId}` | The participant | `role`, either `user` or `assistant`, `content` of at most 100,000 characters, and `createdAt`. Messages cannot be changed or deleted. |
+| `users/{uid}/flaggedChats/{chatId}` | `chat` only | Which chats the [safety check](#safety-check) flagged, so the app can offer help again: `studyId`, the `categories`, and `lastFlaggedAt`. The participant can read it. |
 | `users/{uid}/surveyResponses/{surveyId}-{occurrence}` | The enrolled participant | `studyId`, `surveyId`, `occurrence`, an integer of at least 0, `startedAt`, `completedAt`, the `answers` list, and optionally a `questionnaireResponse` string. Responses cannot be changed or deleted. |
 | `studies/{studyId}/consents/{uid}/{file}.pdf` in Storage | The participant | The signed consent form, an `application/pdf` file under 20 MiB. It cannot be replaced, and clients cannot read it back. |
 
-Enrollment codes, the indexed study context, and the functions' own records stay out of every client's reach.
+Enrollment codes, safety flags, the indexed study context, and the functions' own records stay out of every client's reach.
 
 ## Development
 
@@ -202,6 +247,7 @@ npm --prefix web run lint
 | `OPENAI_RESPONSES_STREAMING_SUPPORTED` | Functions environment | Defaults to trying streaming and falling back when the gateway rejects it before emitting an event. Set to `false` to skip the probe and synthesize events directly from a non-streaming response. |
 | `FIREBASE_PROJECT_ID` | GitHub environment variable | Selects the Firebase project used by deployment workflows. |
 | `GOOGLE_APPLICATION_CREDENTIALS_BASE64` | GitHub environment secret | Authenticates automated Firebase deployments. |
+| `SAFETY_MODEL` | Functions environment | Overrides `gpt-4o` as the model of the safety check. It has to be served by `OPENAI_BASE_URL`, support structured output, and answer within six seconds. |
 | `STORAGE_BUCKET` | Functions environment | Overrides the default `<project>.firebasestorage.app` bucket. |
 | `STORAGE_REGION` | Functions environment | Overrides the default `us-central1` Storage trigger region. |
 | `VERBOSE_LOGGING` | Functions environment | Enables detailed request and retrieval logging when set to `true`. |
@@ -226,7 +272,7 @@ The deployment workflow validates the project before deploying. Pushes to `main`
 | Path | Purpose |
 | --- | --- |
 | [`functions/src/functions`](functions/src/functions) | Callable chat, realtime session, and enrollment functions and Storage triggers. |
-| [`functions/src/services`](functions/src/services) | Chat, realtime session, enrollment, extraction, chunking, embedding, indexing, and context services. |
+| [`functions/src/services`](functions/src/services) | Chat, safety check, realtime session, enrollment, extraction, chunking, embedding, indexing, and context services. |
 | [`functions/scripts`](functions/scripts) | Researcher tools, such as creating enrollment codes and managing RAG document metadata. |
 | [`web`](web) | Optional React comparison client for local development. |
 | [`firestore.rules`](firestore.rules) | Firestore access rules. |

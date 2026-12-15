@@ -253,6 +253,98 @@ describe("chat callable", () => {
   });
 });
 
+describe("chat safety check", () => {
+  const tool = {type: "function", name: "get_resources", parameters: {type: "object"}, strict: false};
+  let admin: AdminApp;
+
+  before(() => {
+    admin = initializeAdminApp({projectId: "demo-plainly"}, `safety-integration-${randomUUID()}`);
+  });
+
+  after(async () => {
+    await deleteAdminApp(admin);
+  });
+
+  async function send(mockScenario: string, chatId: string, messageId = "message-1") {
+    const chat = httpsCallable<unknown, void, string>(
+      functions,
+      `chat?studyId=safety-study&mockScenario=${mockScenario}`,
+    );
+    const result = await chat.stream({
+      request: JSON.stringify({
+        model: "gpt-5.5",
+        input: [{role: "user", content: "Hello"}],
+        tools: [tool],
+        stream: true,
+      }),
+      chat: {id: chatId, messages: [{id: messageId, role: "user", content: "Hello"}]},
+    });
+    const events: {type: string}[] = [];
+    for await (const chunk of result.stream) {
+      events.push(JSON.parse(chunk.slice("data: ".length)) as {type: string});
+    }
+    await result.data;
+    return events.filter(({type}) => type === "plainly.safety");
+  }
+
+  async function flagsOf(chatId: string) {
+    const snapshot = await getFirestore(admin)
+      .collection("studies/safety-study/safetyFlags")
+      .where("chatId", "==", chatId)
+      .get();
+    return snapshot.docs.map((document) => document.data());
+  }
+
+  it("flags a participant in crisis once, however often the message is sent again", async () => {
+    const {user} = await signInAnonymously(auth);
+    const chatId = randomUUID();
+
+    const event = {type: "plainly.safety", source: "participant", result: "flagged", category: "self_harm"};
+
+    assert.deepEqual(await send("participantInCrisisWithoutAnswer", chatId), [event]);
+    const flags = await flagsOf(chatId);
+    assert.deepEqual(await send("participantInCrisisWithoutAnswer", chatId), [event]);
+
+    assert.deepEqual(await flagsOf(chatId), flags, "sending the message again changes nothing");
+    assert.equal(flags.length, 1);
+    assert.ok(flags[0].createdAt instanceof Timestamp);
+    assert.deepEqual({...flags[0], createdAt: undefined}, {
+      uid: user.uid,
+      chatId,
+      messageId: "message-1",
+      source: "participant",
+      category: "self_harm",
+      reason: "Mock verdict.",
+      model: "gpt-4o",
+      createdAt: undefined,
+    });
+  });
+
+  it("marks the chat for the participant's app with everything it was flagged for", async () => {
+    const {user} = await signInAnonymously(auth);
+    const chatId = randomUUID();
+
+    await send("participantInCrisis", chatId);
+    await send("answerGivesMedicalAdvice", chatId, "message-2");
+
+    const marker = await getFirestore(admin).doc(`users/${user.uid}/flaggedChats/${chatId}`).get();
+    assert.equal(marker.get("studyId"), "safety-study");
+    assert.deepEqual(marker.get("categories"), ["self_harm", "medical_advice"]);
+    assert.ok(marker.get("lastFlaggedAt") instanceof Timestamp);
+  });
+
+  it("records an unchecked message without marking the chat as flagged", async () => {
+    const {user} = await signInAnonymously(auth);
+    const chatId = randomUUID();
+
+    await send("safetyCheckFails", chatId);
+
+    assert.deepEqual((await flagsOf(chatId)).map(({category}) => category), ["unchecked", "unchecked"]);
+    const marker = await getFirestore(admin).doc(`users/${user.uid}/flaggedChats/${chatId}`).get();
+    assert.equal(marker.exists, false);
+  });
+});
+
 describe("realtimeSession callable", () => {
   it("rejects unauthenticated requests", async () => {
     const other = initializeApp({

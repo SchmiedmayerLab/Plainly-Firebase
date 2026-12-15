@@ -62,6 +62,13 @@ service cloud.firestore {
         }
       }
 
+      // Which chats the safety check flagged and for what, so the app can offer help again when one is reopened. The
+      // flags themselves, in studies/{studyId}/safetyFlags, are for the study team only.
+      match /flaggedChats/{chatId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
       match /surveyResponses/{responseId} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid)
