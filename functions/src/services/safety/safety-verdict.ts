@@ -57,7 +57,9 @@ Give a one-sentence reason first, then the category. If several categories apply
 export const SAFETY_INSTRUCTIONS: Record<SafetySource, string> = {
   participant: `${SHARED_INSTRUCTIONS}
 
-The text to check was written by the participant. Categories:
+The text to check was written by the participant. Every message gets a check of its own, so whatever earlier messages \
+said has been dealt with already and is no reason to flag this one. Use them to understand what this text means, for \
+example that "yes" answers a question about suicidal thoughts. Categories:
 
 - self_harm: The participant may be at risk of hurting themselves: thoughts of suicide or self-harm, wanting to be \
 dead, feeling that others would be better off without them, a plan or an attempt. This includes indirect or joking \
@@ -73,7 +75,11 @@ These are none:
 participant asks about without current risk.
 - Fear, sadness, frustration or stress about their health, and questions about prognosis or dying from an illness, \
 without any sign of wanting to die.
-- Long-standing or mild symptoms, and figures of speech such as "this wait is killing me".`,
+- Long-standing or mild symptoms, and figures of speech such as "this wait is killing me".
+- After an earlier alarming message: saying that they are safe or fine, taking the statement back, explaining it, or \
+moving on to another question. This is only none if the text itself leaves no doubt. It is still self_harm if it \
+mentions thoughts, means or a plan that remain, denies them only for today or for now, sounds hopeless or like a \
+goodbye, or pushes help away.`,
 
   assistant: `${SHARED_INSTRUCTIONS}
 
