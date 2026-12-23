@@ -6,7 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-import {extractText, getDocumentProxy, getMeta} from "unpdf";
+import {extractText, getDocumentProxy, getMeta, type PDFInfo} from "unpdf";
 import {readFile} from "node:fs/promises";
 import {DocumentMetadata} from "./document-metadata";
 import {ExtractionResult, TextExtractor} from "./text-extractor";
@@ -17,7 +17,7 @@ import {ExtractionResult, TextExtractor} from "./text-extractor";
  * and outside `info.Custom` is pdf.js-internal (e.g. `PDFFormatVersion`,
  * `IsLinearized`) and must not be copied through.
  */
-const STANDARD_INFO_KEYS: {key: string; field: keyof DocumentMetadata}[] = [
+const STANDARD_INFO_KEYS: {key: keyof PDFInfo; field: keyof DocumentMetadata}[] = [
   {key: "Title", field: "title"},
   {key: "Author", field: "author"},
   {key: "Subject", field: "subject"},
@@ -45,7 +45,7 @@ export class PDFTextExtractor implements TextExtractor {
     };
   }
 
-  private extractMetadata(info: Record<string, unknown>): DocumentMetadata | undefined {
+  private extractMetadata(info: PDFInfo<Date | null>): DocumentMetadata | undefined {
     const metadata: DocumentMetadata = {};
 
     for (const {key, field} of STANDARD_INFO_KEYS) {
@@ -61,10 +61,9 @@ export class PDFTextExtractor implements TextExtractor {
     if (modDate) metadata.modDate = modDate;
 
     // Genuinely custom Info dict entries (e.g. a publisher's own "Publisher"
-    // key) are nested by pdf.js under `info.Custom`, not at the top level.
-    const custom = info.Custom;
-    if (custom && typeof custom === "object") {
-      for (const [key, value] of Object.entries(custom as Record<string, unknown>)) {
+    // key) are in the `info.Custom` map, not at the top level.
+    if (info.Custom) {
+      for (const [key, value] of info.Custom) {
         const normalizedKey = this.lowerFirst(key);
         if (UNSAFE_METADATA_KEYS.has(normalizedKey)) continue;
         const normalizedValue = typeof value === "string" ? value.trim() : value;
