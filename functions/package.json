@@ -27,7 +27,7 @@
     "firebase-admin": "^14.7.0",
     "firebase-functions": "^7.4.1",
     "genkit": "^1.45.0",
-    "openai": "^7.76.0",
+    "openai": "^7.77.0",
     "pdf-lib": "^1.17.1",
     "unpdf": "^3.1.0"
   },
