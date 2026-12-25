@@ -39,7 +39,7 @@
     "firebase": "^13.5.1",
     "globals": "^17.15.0",
     "tsx": "^4.23.16",
-    "typescript": "^5.9.3",
+    "typescript": "^6.0.3",
     "typescript-eslint": "^8.76.0"
   },
   "//overrides": [
