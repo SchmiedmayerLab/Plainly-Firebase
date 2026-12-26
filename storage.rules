@@ -18,11 +18,13 @@ service firebase.storage {
                     && resource == null;
     }
 
-    // Keep uploads from older app versions working while reports move to the study folder.
-    match /studies/{studyId}/users/{userId}/{allPaths=**} {
+    // Keep uploads from older app versions working while reports move to the study folder. Those versions
+    // write each report as one JSON file directly in the user's folder, so nothing deeper is accepted.
+    match /studies/{studyId}/users/{userId}/{fileName} {
       allow read, update, delete: if false;
       allow create: if request.auth != null
                     && request.auth.uid == userId
+                    && fileName.matches('.*[.]json')
                     && resource == null;
     }
   }
