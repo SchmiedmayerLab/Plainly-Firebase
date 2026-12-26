@@ -7,11 +7,13 @@
 //
 
 import assert from "node:assert/strict";
+import {createServer} from "node:http";
+import type {AddressInfo} from "node:net";
 import {before, describe, it} from "node:test";
 import {getApps, initializeApp} from "firebase-admin/app";
 import {
-  createAI,
   createChatService,
+  createEmbeddingService,
   createIndexingService,
   createRealtimeSessionMinter,
   supportsResponsesStreaming,
@@ -28,19 +30,35 @@ const customBaseUrlOptions = {
   openAIBaseUrl: "https://openai.example.com/v1",
 };
 
-describe("createAI", () => {
-  it("uses the openAI plugin when no base URL is configured", () => {
-    const {embedder} = createAI(options);
+describe("createEmbeddingService", () => {
+  it("requests embeddings from the custom base URL", async () => {
+    const requests: {url?: string; authorization?: string; body: Record<string, unknown>}[] = [];
+    const server = createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => body += chunk);
+      request.on("end", () => {
+        requests.push({url: request.url, authorization: request.headers.authorization, body: JSON.parse(body)});
+        const embedding = Buffer.from(new Float32Array([0.5, -0.25]).buffer).toString("base64");
+        response.writeHead(200, {"content-type": "application/json"});
+        response.end(JSON.stringify({object: "list", data: [{object: "embedding", index: 0, embedding}]}));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-    assert.equal(embedder.name, "openai/text-embedding-ada-002");
-  });
+    try {
+      const {port} = server.address() as AddressInfo;
+      const service = createEmbeddingService({...options, openAIBaseUrl: `http://127.0.0.1:${port}/gateway/v1`});
 
-  it("resolves embedders and models from a custom base URL", async () => {
-    const {ai, embedder} = createAI(customBaseUrlOptions);
-
-    assert.equal(embedder.name, "customOpenAI/text-embedding-ada-002");
-    assert.ok(await ai.registry.lookupAction("/embedder/customOpenAI/text-embedding-ada-002"));
-    assert.ok(await ai.registry.lookupAction("/model/customOpenAI/gpt-4o-mini"));
+      assert.deepEqual(await service.embed("Hello"), [0.5, -0.25]);
+      assert.deepEqual(requests, [{
+        url: "/gateway/v1/embeddings",
+        authorization: "Bearer test-key",
+        body: {model: "text-embedding-ada-002", input: ["Hello"], encoding_format: "base64"},
+      }]);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 

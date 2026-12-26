@@ -8,12 +8,14 @@
 
 import assert from "node:assert/strict";
 import {describe, it} from "node:test";
+import type {OpenAI} from "openai/client";
 import {ComposedChunkingStrategy} from "../src/services/chunking/composed-chunking-strategy";
 import {FileChunkingStrategy} from "../src/services/chunking/chunking-strategy";
 import {TextChunker} from "../src/services/chunking/text-chunking/text-chunker";
 import {TextExtractor} from "../src/services/chunking/text-extraction/text-extractor";
 import {ChunkEmbedding, ContextStore} from "../src/services/context/context-store";
 import {EmbeddingService} from "../src/services/embedding/embedding-service";
+import {OpenAIEmbeddingService} from "../src/services/embedding/openai-embedding-service";
 import {DefaultIndexingService} from "../src/services/indexing/default-indexing-service";
 
 describe("ComposedChunkingStrategy", () => {
@@ -89,6 +91,30 @@ describe("DefaultIndexingService", () => {
       {text: "first", embedding: [1, 2], metadata: undefined},
       {text: "second", embedding: [3, 4], metadata: undefined},
     ]);
+  });
+
+  it("keeps the stored chunks when the provider returns an invalid embedding", async (context) => {
+    context.mock.method(console, "log", () => undefined);
+    context.mock.method(console, "error", () => undefined);
+    let storeCalls = 0;
+    const service = new DefaultIndexingService(
+      chunkingStrategy,
+      new OpenAIEmbeddingService({
+        embeddings: {create: async () => ({data: [{embedding: [0.1, NaN]}]})},
+      } as unknown as Pick<OpenAI, "embeddings">, "test-model"),
+      {
+        retrieve: async () => [],
+        delete: async () => undefined,
+        store: async () => {
+          storeCalls += 1;
+        },
+      },
+    );
+
+    const result = await service.index("/tmp/upload", "study.txt");
+
+    assert.deepEqual(result, {success: false, chunksIndexed: 0, error: "The provider returned no valid embedding."});
+    assert.equal(storeCalls, 0);
   });
 
   it("passes each chunk's metadata through to the stored embedding", async (context) => {
