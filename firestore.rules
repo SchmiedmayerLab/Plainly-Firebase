@@ -10,6 +10,86 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    // The study the participant enrolled in, which only the enrollInStudy function records.
+    function enrolledStudy(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data.enrollment.studyId;
+    }
+
+    // An absent or null field, or a string of at most the given length.
+    function isOptionalString(data, key, maxLength) {
+      return data.get(key, null) == null || (data[key] is string && data[key].size() <= maxLength);
+    }
+
+    function hasValidChatActivity(data) {
+      return data.lastActivityAt is timestamp
+        && isOptionalString(data, 'title', 200)
+        && isOptionalString(data, 'preview', 500);
+    }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+
+      match /chats/{chatId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && exists(/databases/$(database)/documents/users/$(uid))
+          && request.resource.data.keys().hasOnly(['studyId', 'createdAt', 'lastActivityAt', 'title', 'preview'])
+          && request.resource.data.keys().hasAll(['studyId', 'createdAt', 'lastActivityAt'])
+          && request.resource.data.studyId == enrolledStudy(uid)
+          && request.resource.data.createdAt is timestamp
+          && hasValidChatActivity(request.resource.data);
+        allow update: if isOwner(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastActivityAt', 'title', 'preview'])
+          && hasValidChatActivity(request.resource.data);
+        allow delete: if false;
+
+        match /messages/{messageId} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid)
+            && exists(/databases/$(database)/documents/users/$(uid)/chats/$(chatId))
+            && request.resource.data.keys().hasOnly(['role', 'content', 'createdAt'])
+            && request.resource.data.keys().hasAll(['role', 'content', 'createdAt'])
+            && request.resource.data.role in ['user', 'assistant']
+            && request.resource.data.content is string
+            && request.resource.data.content.size() <= 100000
+            && request.resource.data.createdAt is timestamp;
+          allow update, delete: if false;
+        }
+      }
+
+      match /surveyResponses/{responseId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && request.resource.data.studyId == enrolledStudy(uid)
+          && request.resource.data.keys().hasOnly([
+            'studyId', 'surveyId', 'occurrence', 'startedAt', 'completedAt', 'answers', 'questionnaireResponse'
+          ])
+          && request.resource.data.keys().hasAll([
+            'studyId', 'surveyId', 'occurrence', 'startedAt', 'completedAt', 'answers'
+          ])
+          && request.resource.data.surveyId is string
+          && request.resource.data.occurrence is int
+          && request.resource.data.occurrence >= 0
+          && responseId == request.resource.data.surveyId + '-' + string(request.resource.data.occurrence)
+          && request.resource.data.answers is list
+          && request.resource.data.startedAt is timestamp
+          && request.resource.data.completedAt is timestamp
+          && (!('questionnaireResponse' in request.resource.data)
+            || request.resource.data.questionnaireResponse is string);
+        allow update, delete: if false;
+      }
+    }
+
+    match /enrollmentCodes/{code} {
+      allow read, write: if false;
+    }
+
+    // Everything else, such as the indexed study context and the functions' own bookkeeping, stays server-only.
     match /{document=**} {
       allow read, write: if false;
     }

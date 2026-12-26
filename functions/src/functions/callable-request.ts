@@ -9,7 +9,8 @@
 import {CallableRequest, HttpsError} from "firebase-functions/https";
 import OpenAI from "openai";
 
-const STUDY_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+/** The study identifiers the callables accept, which also keeps one safe to use in a Storage path. */
+export const STUDY_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 
 /** Returns the study named by the callable's query, or rejects the request when it is missing or unsafe. */
 export function studyIdFromQuery(req: CallableRequest<unknown>): string {

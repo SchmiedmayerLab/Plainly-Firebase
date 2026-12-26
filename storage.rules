@@ -25,5 +25,16 @@ service firebase.storage {
                     && request.auth.uid == userId
                     && resource == null;
     }
+
+    // Signed consent forms, which enrollInStudy checks for before it enrolls the participant.
+    match /studies/{studyId}/consents/{userId}/{fileName} {
+      allow read, update, delete: if false;
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && fileName.matches('.*[.]pdf')
+                    && request.resource.contentType == 'application/pdf'
+                    && request.resource.size < 20 * 1024 * 1024
+                    && resource == null;
+    }
   }
 }
