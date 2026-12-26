@@ -41,7 +41,7 @@
     "typescript-eslint": "^8.76.0"
   },
   "//overrides": [
-    "glob, minimatch: rimraf 5 (through google-gax 5) and test-exclude 8 (through c8) request vulnerable major versions.",
+    "glob, minimatch: test-exclude 8 (through c8) requests vulnerable major versions.",
     "Remove an entry once `npm audit` stays clean without it."
   ],
   "overrides": {

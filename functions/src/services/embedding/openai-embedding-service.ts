@@ -18,7 +18,12 @@ export class OpenAIEmbeddingService implements EmbeddingService {
 
   async embed(text: string): Promise<number[]> {
     const response = await this.client.embeddings.create({model: this.model, input: [text]});
-    return response.data.at(0)?.embedding ?? [];
+    const embedding = response.data.at(0)?.embedding;
+    // Storing an unusable embedding would replace the indexed documents with ones that no search finds.
+    if (!embedding?.length || !embedding.every(Number.isFinite)) {
+      throw new Error("The provider returned no valid embedding.");
+    }
+    return embedding;
   }
 
   async embedBatch(texts: string[]): Promise<number[][]> {

@@ -91,6 +91,30 @@ describe("DefaultIndexingService", () => {
     ]);
   });
 
+  it("keeps the stored chunks when creating the embeddings fails", async (context) => {
+    context.mock.method(console, "log", () => undefined);
+    context.mock.method(console, "error", () => undefined);
+    let storeCalls = 0;
+    const service = new DefaultIndexingService(
+      chunkingStrategy,
+      {...embeddingService, embedBatch: async () => {
+        throw new Error("The provider returned no valid embedding.");
+      }},
+      {
+        retrieve: async () => [],
+        delete: async () => undefined,
+        store: async () => {
+          storeCalls += 1;
+        },
+      },
+    );
+
+    const result = await service.index("/tmp/upload", "study.txt");
+
+    assert.deepEqual(result, {success: false, chunksIndexed: 0, error: "The provider returned no valid embedding."});
+    assert.equal(storeCalls, 0);
+  });
+
   it("passes each chunk's metadata through to the stored embedding", async (context) => {
     context.mock.method(console, "log", () => undefined);
     const metadata = {title: "Lumbar Fusion Outcomes"};

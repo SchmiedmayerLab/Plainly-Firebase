@@ -29,6 +29,18 @@ describe("OpenAIEmbeddingService", () => {
     assert.deepEqual(requests, [{model: "test-model", input: [" First\nsecond "]}]);
   });
 
+  for (const [name, data] of Object.entries({
+    "no embedding": [],
+    "an empty embedding": [{embedding: []}],
+    "a value that is not a number": [{embedding: [0.1, NaN]}],
+  })) {
+    it(`rejects a response with ${name}`, async () => {
+      const service = new OpenAIEmbeddingService(clientStub(async () => ({data})), "test-model");
+
+      await assert.rejects(() => service.embed("Hello"), /no valid embedding/);
+    });
+  }
+
   it("preserves result order while limiting provider concurrency", async () => {
     let activeRequests = 0;
     let maximumActiveRequests = 0;
