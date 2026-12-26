@@ -58,6 +58,12 @@ export const STORAGE_FILE_PATH_PATTERN =
 
 export const VERBOSE_LOGGING = process.env.VERBOSE_LOGGING === "true";
 
+/** A model that answers quickly without reasoning first, which both OpenAI and Stanford's gateway serve. */
+export const DEFAULT_SAFETY_MODEL = "gpt-4o";
+
+/** The model that checks chat messages and answers, see `services/safety`. */
+export const SAFETY_MODEL = process.env.SAFETY_MODEL?.trim() || DEFAULT_SAFETY_MODEL;
+
 /**
  * Returns a deterministic chat response when explicitly configured for the
  * Firebase emulator. Production runtimes always return `undefined`.

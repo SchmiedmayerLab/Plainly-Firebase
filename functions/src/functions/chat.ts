@@ -10,19 +10,25 @@ import {CallableRequest, HttpsError, onCall} from "firebase-functions/https";
 import OpenAI from "openai";
 import {Secrets, SERVICE_ACCOUNT} from "../env";
 import {callableError, studyIdFromQuery} from "./callable-request";
-import {createChatService, ServiceOptions} from "../services/create-services";
-import {ChatService, streamErrorSequenceNumber} from "../services/chat/chat-service";
+import {createChatService, createSafetyClassifier, ServiceOptions} from "../services/create-services";
+import {isParticipantChat, parseChatCall} from "../services/chat/chat-call";
+import {ChatService, ResponseBody, streamErrorSequenceNumber} from "../services/chat/chat-service";
 import {parseResponseRequest} from "../services/chat/response-request";
 import {
   ResponseOwnerAccessError,
   ResponseOwnerStore,
   ResponseOwnerStoreError,
 } from "../services/chat/response-owner-store";
+import {ChatSafetyMonitor, SafetyEvent} from "../services/safety/chat-safety-monitor";
+import {SafetyClassifier} from "../services/safety/safety-classifier";
+import {FirestoreSafetyFlagStore, SafetyFlagStore} from "../services/safety/safety-flag-store";
 
 /** What the handler reaches for that a test replaces: services, ownership, and secrets. */
 export interface ChatHandlerServices {
   createChatService: (options: ServiceOptions) => Pick<ChatService, "chatStreaming" | "chatNonStreaming">;
   responseOwners: Pick<ResponseOwnerStore, "assertAccess" | "bind">;
+  createSafetyClassifier: (options: ServiceOptions) => SafetyClassifier;
+  safetyFlags: SafetyFlagStore;
   openAIApiKey: () => string;
   openAIBaseUrl: () => string | undefined;
 }
@@ -50,6 +56,8 @@ export async function handleChatRequest(
   services: ChatHandlerServices = {
     createChatService,
     responseOwners: new ResponseOwnerStore(),
+    createSafetyClassifier,
+    safetyFlags: new FirestoreSafetyFlagStore(),
     openAIApiKey: () => Secrets.OPENAI_API_KEY.value(),
     openAIBaseUrl: () => Secrets.OPENAI_BASE_URL.value(),
   },
@@ -64,9 +72,12 @@ export async function handleChatRequest(
 
   const studyId = studyIdFromQuery(req);
 
-  let responseBody;
+  let responseBody: ResponseBody;
+  let chat;
   try {
-    responseBody = parseResponseRequest(req.data, {generatesImages});
+    const call = parseChatCall(req.data);
+    chat = call.chat;
+    responseBody = parseResponseRequest(call.request, {generatesImages});
   } catch (error) {
     const message = error instanceof Error ? error.message : "Invalid Responses API request";
     // Logged because a rejected request never reaches the handler below, and a client that
@@ -78,6 +89,55 @@ export async function handleChatRequest(
     res :
     undefined;
   const uid = req.auth.uid;
+  const serviceOptions: ServiceOptions = {
+    studyId,
+    openAIApiKey: services.openAIApiKey(),
+    openAIBaseUrl: services.openAIBaseUrl(),
+    ragEnabled,
+    mockScenario: typeof req.rawRequest.query.mockScenario === "string" ?
+      req.rawRequest.query.mockScenario :
+      undefined,
+  };
+  const safety = isParticipantChat(responseBody) ?
+    new ChatSafetyMonitor({
+      uid,
+      studyId,
+      body: responseBody,
+      chat,
+      classifier: services.createSafetyClassifier(serviceOptions),
+      flags: services.safetyFlags,
+      // A client that does not stream has nowhere to receive a verdict; its flags are recorded all the same.
+      sendEvent: async (event) => {
+        if (streamingResponse && !streamingResponse.signal?.aborted) {
+          await streamingResponse.sendChunk(formatPlainlyEvent(event));
+        }
+      },
+    }) :
+    undefined;
+  // Before anything that can fail: a participant who needs help gets it whether or not there is an answer.
+  safety?.checkParticipantMessage();
+  try {
+    return await answerChatRequest({responseBody, uid, studyId, streamingResponse, serviceOptions, safety}, services);
+  } finally {
+    // The function may be suspended as soon as it returns, so it stays until every verdict is recorded. The app does
+    // not wait for that after `plainly.answer_finished`; only versions that do not know the event do.
+    await safety?.finish();
+  }
+}
+
+interface AnsweredRequest {
+  responseBody: ResponseBody;
+  uid: string;
+  studyId: string;
+  streamingResponse: ChatStreamingResponse | undefined;
+  serviceOptions: ServiceOptions;
+  safety: ChatSafetyMonitor | undefined;
+}
+
+async function answerChatRequest(
+  {responseBody, uid, studyId, streamingResponse, serviceOptions, safety}: AnsweredRequest,
+  services: ChatHandlerServices,
+): Promise<string | void> {
   const responseOwners = services.responseOwners;
   if (responseBody.previous_response_id) {
     try {
@@ -107,18 +167,11 @@ export async function handleChatRequest(
     }
   };
   try {
-    const chatService = services.createChatService({
-      studyId,
-      openAIApiKey: services.openAIApiKey(),
-      openAIBaseUrl: services.openAIBaseUrl(),
-      ragEnabled,
-      mockScenario: typeof req.rawRequest.query.mockScenario === "string" ?
-        req.rawRequest.query.mockScenario :
-        undefined,
-    });
+    const chatService = services.createChatService(serviceOptions);
+    const onAnswerText = (text: string) => safety?.appendAnswer(text);
 
     if (streamingResponse) {
-      return await chatService.chatStreaming(
+      await chatService.chatStreaming(
         {...responseBody, stream: true},
         async (chunk) => {
           // The client being gone is what ends the stream, checked before the write so nothing goes
@@ -132,12 +185,18 @@ export async function handleChatRequest(
           await streamingResponse.sendChunk(chunk);
           return !(streamingResponse.signal?.aborted ?? false);
         },
+        onAnswerText,
       );
+      if (safety && !streamingResponse.signal?.aborted) {
+        // The last checks can take a moment longer; the app need not keep the participant waiting for them.
+        await streamingResponse.sendChunk(formatPlainlyEvent({type: "plainly.answer_finished"}));
+      }
+      return;
     } else {
       const result = await chatService.chatNonStreaming({
         ...responseBody,
         stream: false,
-      });
+      }, onAnswerText);
       await bindResponseOwner(result);
       return result;
     }
@@ -152,6 +211,15 @@ export async function handleChatRequest(
     }
     throw callableError(error);
   }
+}
+
+/**
+ * Plainly's own events, sent between the Responses API's.
+ *
+ * The type comes first in every one, so the app can tell them apart without decoding each piece of an answer.
+ */
+function formatPlainlyEvent(event: SafetyEvent | {type: "plainly.answer_finished"}): string {
+  return `data: ${JSON.stringify(event)}\n\n`;
 }
 
 // ── Error formatting ────────────────────────────────────────────────────────

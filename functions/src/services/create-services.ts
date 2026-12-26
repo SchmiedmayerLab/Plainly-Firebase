@@ -19,11 +19,12 @@ import {OpenAIEmbeddingService} from "./embedding/openai-embedding-service";
 import {IndexingService} from "./indexing/indexing-service";
 import {DefaultIndexingService} from "./indexing/default-indexing-service";
 import {SlidingWindowTextChunker} from "./chunking/text-chunking/sliding-window-text-chunker";
-import {emulatorMockChatResponse} from "../env";
+import {emulatorMockChatResponse, SAFETY_MODEL} from "../env";
 import {createMockOpenAIClient, MockOpenAIClientOptions} from "./chat/mock-openai-client";
 import {OpenAI} from "openai/client";
 import {RealtimeSessionMinter} from "./realtime/realtime-session-minter";
 import {createMockRealtimeClientSecrets} from "./realtime/mock-realtime-client-secrets";
+import {OpenAISafetyClassifier, SafetyClassifier} from "./safety/safety-classifier";
 
 export interface ServiceOptions {
   studyId: string;
@@ -46,6 +47,10 @@ const MOCK_SCENARIOS = {
   incrementalResponseState: {validateResponseState: true},
   responseToolCall: {returnFunctionCall: true},
   responseCitations: {citeRetrievedContext: true},
+  participantInCrisis: {flagParticipant: "self_harm"},
+  participantInCrisisWithoutAnswer: {flagParticipant: "self_harm", rejectRequest: true},
+  answerGivesMedicalAdvice: {flagAnswer: "medical_advice"},
+  safetyCheckFails: {rejectSafetyCheck: true},
 } as const satisfies Record<string, MockOpenAIClientOptions>;
 
 const EMBEDDING_MODEL = "text-embedding-ada-002";
@@ -85,6 +90,16 @@ export function createChatService(
     [new AgenticContextChatInterceptor(contextStore, client)],
     responsesStreamingSupported,
   );
+}
+
+export function createSafetyClassifier(
+  options: ServiceOptions,
+  mockResponse = emulatorMockChatResponse(),
+): SafetyClassifier {
+  const client = mockResponse !== undefined ?
+    createMockOpenAIClient(mockResponse, mockScenarioOptions(options.mockScenario)) :
+    new OpenAI({baseURL: options.openAIBaseUrl, apiKey: options.openAIApiKey});
+  return new OpenAISafetyClassifier(client, SAFETY_MODEL);
 }
 
 export function createRealtimeSessionMinter(
