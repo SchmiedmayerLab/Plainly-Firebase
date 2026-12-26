@@ -6,7 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
-import {z} from "genkit";
+import {z} from "zod";
 import OpenAI from "openai";
 import {
   FunctionTool,

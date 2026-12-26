@@ -6,22 +6,19 @@
 // SPDX-License-Identifier: MIT
 //
 
-import {EmbedderReference, Genkit} from "genkit";
+import type {OpenAI} from "openai/client";
 import {EmbeddingService} from "./embedding-service";
 
-/** Embedding service backed by Genkit + an OpenAI-compatible embedder. */
-export class GenkitEmbeddingService implements EmbeddingService {
+/** Embedding service backed by an OpenAI-compatible endpoint. */
+export class OpenAIEmbeddingService implements EmbeddingService {
   constructor(
-    private readonly ai: Genkit,
-    private readonly embedder: EmbedderReference,
+    private readonly client: Pick<OpenAI, "embeddings">,
+    private readonly model: string,
   ) {}
 
   async embed(text: string): Promise<number[]> {
-    const result = await this.ai.embed({
-      embedder: this.embedder,
-      content: text,
-    });
-    return result.at(0)?.embedding ?? [];
+    const response = await this.client.embeddings.create({model: this.model, input: [text]});
+    return response.data.at(0)?.embedding ?? [];
   }
 
   async embedBatch(texts: string[]): Promise<number[][]> {

@@ -21,15 +21,13 @@
     "node": "24"
   },
   "dependencies": {
-    "@genkit-ai/compat-oai": "^1.45.0",
-    "@genkit-ai/firebase": "^1.45.0",
     "ajv": "^8.20.0",
     "firebase-admin": "^14.7.0",
     "firebase-functions": "^7.4.1",
-    "genkit": "^1.45.0",
     "openai": "^7.79.0",
     "pdf-lib": "^1.17.1",
-    "unpdf": "^3.1.0"
+    "unpdf": "^3.1.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -44,22 +42,11 @@
   },
   "//overrides": [
     "glob, minimatch: rimraf 5 (through google-gax 5) and test-exclude 8 (through c8) request vulnerable major versions.",
-    "uuid: genkit 1.x and the Google API clients it uses request uuid 9 and 10.",
-    "OpenTelemetry: @genkit-ai/google-cloud 1.x requests versions from before the fixes. The first patched versions still accept @opentelemetry/api 1.9.",
     "Remove an entry once `npm audit` stays clean without it."
   ],
   "overrides": {
     "glob@>=9.0.0 <14.0.6": "^14.0.9",
-    "minimatch@>=7.0.0 <11.0.10": "^11.0.13",
-    "uuid@<11.1.1": "^11.1.1",
-    "@opentelemetry/instrumentation-cassandra-driver@<0.66.0": "0.66.0",
-    "@opentelemetry/instrumentation-knex@<0.65.0": "0.65.0",
-    "@opentelemetry/instrumentation-mongoose@<0.67.0": "0.67.0",
-    "@opentelemetry/instrumentation-mysql@<0.67.0": "0.67.0",
-    "@opentelemetry/instrumentation-mysql2@<0.67.0": "0.67.0",
-    "@opentelemetry/instrumentation-pg@<0.73.0": "0.73.0",
-    "@opentelemetry/instrumentation-tedious@<0.40.0": "0.40.0",
-    "@opentelemetry/propagator-jaeger@<2.12.1": "^2.12.1"
+    "minimatch@>=7.0.0 <11.0.10": "^11.0.13"
   },
   "private": true
 }
