@@ -32,6 +32,7 @@ describe("OpenAIEmbeddingService", () => {
   for (const [name, data] of Object.entries({
     "no embedding": [],
     "an empty embedding": [{embedding: []}],
+    "only zeros": [{embedding: [0, 0]}],
     "a value that is not a number": [{embedding: [0.1, NaN]}],
   })) {
     it(`rejects a response with ${name}`, async () => {
